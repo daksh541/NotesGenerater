@@ -761,7 +761,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                                                 setViewMode('workspace');
                                                 setActiveTab('overview');
                                             }}
-                                            className="inline-flex items-center space-x-1.5 rounded-lg bg-[#0B132B] px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 transition"
+                                            className="inline-flex items-center space-x-1.5 rounded-lg bg-[#0B132B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 transition"
                                         >
                                             <BookOpen size={13} />
                                             <span>Open Kit</span>
@@ -814,7 +814,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
 
                 {/* MODAL 1: Create Study Kit Modal */}
                 {showCreateModal && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fade-in">
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm animate-fade-in">
                         <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
                             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
                                 <div className="flex items-center space-x-2">
@@ -924,7 +924,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                                     type="button"
                                     onClick={handleCreateStudyKit}
                                     disabled={isGenerating}
-                                    className="inline-flex items-center space-x-2 rounded-lg bg-[#0B132B] px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-600 disabled:opacity-50 dark:bg-indigo-600"
+                                    className="inline-flex items-center space-x-2 rounded-lg bg-[#0B132B] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-600 disabled:opacity-50 dark:bg-indigo-600"
                                 >
                                     {isGenerating ? (
                                         <>
@@ -1006,7 +1006,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                             setIsFlipped(false);
                             setQuizStarted(false);
                         }}
-                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 shadow-xs focus:border-indigo-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-white"
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 shadow-sm focus:border-indigo-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-white"
                     >
                         {kits.map((k) => (
                             <option key={k.id} value={k.id}>
@@ -1086,7 +1086,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                             onClick={() => setActiveTab(tab.id as TabType)}
                             className={`flex items-center space-x-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition shrink-0 ${
                                 isActive
-                                    ? 'bg-[#0B132B] text-white shadow-xs dark:bg-indigo-600'
+                                    ? 'bg-[#0B132B] text-white shadow-sm dark:bg-indigo-600'
                                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
                             }`}
                         >
@@ -1578,7 +1578,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                                 <button
                                     type="button"
                                     onClick={handleStartQuiz}
-                                    className="mt-6 w-full rounded-xl bg-[#0B132B] hover:bg-indigo-600 py-3 text-xs font-semibold text-white shadow-xs transition dark:bg-indigo-600"
+                                    className="mt-6 w-full rounded-xl bg-[#0B132B] hover:bg-indigo-600 py-3 text-xs font-semibold text-white shadow-sm transition dark:bg-indigo-600"
                                 >
                                     Start Timed Quiz Now
                                 </button>
@@ -1861,7 +1861,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                                     <button
                                         type="button"
                                         onClick={handleQuizSubmit}
-                                        className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+                                        className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
                                     >
                                         Submit Quiz ({Object.keys(quizAnswers).length}/{currentKit.mcqs?.length || 0})
                                     </button>
@@ -1992,7 +1992,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
                             <button
                                 type="button"
                                 onClick={() => handleSetCardStatus('mastered')}
-                                className="rounded-lg px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs transition"
+                                className="rounded-lg px-3.5 py-2 text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm transition"
                             >
                                 Mark as Known
                             </button>
@@ -2248,7 +2248,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
             {activeTab === 'exam-priority' && (
                 <div className="space-y-6">
                     {/* MANDATORY TOP DISCLAIMER BANNER */}
-                    <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200 flex items-center space-x-3 shadow-xs">
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200 flex items-center space-x-3 shadow-sm">
                         <AlertTriangle size={18} className="text-amber-600 shrink-0" />
                         <div>
                             <span className="font-bold block uppercase text-[11px] tracking-wider">
@@ -2482,7 +2482,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
 
             {/* MODAL 2: Edit Study Kit Modal */}
             {showEditModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fade-in">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm animate-fade-in">
                     <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-h-[90vh] overflow-y-auto">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
                             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
@@ -2570,7 +2570,7 @@ export const StudyKitsView: React.FC<StudyKitsViewProps> = ({
 
             {/* MODAL 3: Delete Confirmation Modal */}
             {showDeleteModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fade-in">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm animate-fade-in">
                     <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 text-center">
                         <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-rose-50 text-rose-600 mx-auto dark:bg-rose-950 dark:text-rose-400 mb-3">
                             <Trash2 size={24} />

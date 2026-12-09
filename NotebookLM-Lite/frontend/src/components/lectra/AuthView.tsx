@@ -29,9 +29,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
     onCancel,
 }) => {
     const [mode, setMode] = useState<AuthMode>(initialMode);
-    const [email, setEmail] = useState('alex.rivera@stanford.edu');
-    const [password, setPassword] = useState('LectraPass123!');
-    const [fullName, setFullName] = useState('Alex Rivera');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [fullName, setFullName] = useState('');
     const [university, setUniversity] = useState('Stanford University');
     const [course, setCourse] = useState('B.S. Computer Science & AI');
     const [semester, setSemester] = useState('Fall 2026');
@@ -110,7 +110,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <div className="lg:col-span-5 bg-[#0B132B] p-8 text-white flex flex-col justify-between">
                     <div>
                         <div className="flex items-center space-x-2.5">
-                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
+                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
                                 <Layers size={18} />
                             </div>
                             <span className="font-display text-lg font-bold tracking-tight">LECTRA</span>
@@ -150,7 +150,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                                 }}
                                 className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                                     mode === 'login'
-                                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
                                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
                                 }`}
                             >
@@ -165,7 +165,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                                 }}
                                 className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                                     mode === 'signup'
-                                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
                                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
                                 }`}
                             >
@@ -180,7 +180,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                                 }}
                                 className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                                     mode === 'forgot-password'
-                                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
                                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
                                 }`}
                             >
@@ -458,7 +458,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                             <button
                                 type="submit"
                                 disabled={loading}
-                                className="mt-2 flex w-full items-center justify-center space-x-2 rounded-lg bg-[#0B132B] hover:bg-indigo-600 py-2.5 text-xs font-semibold text-white shadow-xs transition disabled:opacity-50 dark:bg-indigo-600"
+                                className="mt-2 flex w-full items-center justify-center space-x-2 rounded-lg bg-[#0B132B] hover:bg-indigo-600 py-2.5 text-xs font-semibold text-white shadow-sm transition disabled:opacity-50 dark:bg-indigo-600"
                             >
                                 {mode === 'forgot-password' ? <KeyRound size={14} /> : <ArrowRight size={14} />}
                                 <span>

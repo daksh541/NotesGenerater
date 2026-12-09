@@ -134,7 +134,7 @@ export const ProfessorLibraryView: React.FC<ProfessorLibraryViewProps> = ({
                                         <img
                                             src={activeProf.avatar_url}
                                             alt={activeProf.name}
-                                            className="h-14 w-14 rounded-xl object-cover shadow-xs"
+                                            className="h-14 w-14 rounded-xl object-cover shadow-sm"
                                         />
                                     )}
                                     <div>
@@ -156,7 +156,7 @@ export const ProfessorLibraryView: React.FC<ProfessorLibraryViewProps> = ({
                                 <button
                                     type="button"
                                     onClick={() => onSelectProfessorForNotes(activeProf.name)}
-                                    className="inline-flex items-center space-x-1.5 rounded-lg bg-[#0B132B] hover:bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                                    className="inline-flex items-center space-x-1.5 rounded-lg bg-[#0B132B] hover:bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition dark:bg-indigo-600 dark:hover:bg-indigo-500"
                                 >
                                     <Sparkles size={14} />
                                     <span>Synthesize Notes with {activeProf.name.split(' ').pop()}</span>

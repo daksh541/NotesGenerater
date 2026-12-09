@@ -246,28 +246,35 @@ cd NotebookLM-Lite
 source .venv/bin/activate
 pytest -v
 ```
-*Current test suite: 220 tests (219 passed, 1 skipped, 0 failures).*
+*Current test suite: **236 passed, 0 failed**, 3 skipped (optional live cloud/native checks).*
 
-### Run the 21-Step Student E2E Workflow Test
+### Run Production SaaS, RBAC, Billing, Security & E2E Tests
 ```bash
 cd NotebookLM-Lite
 source .venv/bin/activate
-pytest tests/test_phase6_e2e_student_workflow.py -v
+pytest tests/test_lectra_production_saas.py tests/test_phase6_e2e_student_workflow.py -v
 ```
 
-### Run Frontend Typecheck & Vitest Suite
+### Run Frontend Typecheck, Vitest & Playwright E2E
 ```bash
 cd NotebookLM-Lite/frontend
 npm run typecheck
 npm test -- --run
-```
-*Current frontend tests: 3 test suites, 37 tests passing.*
-
-### Run Production Build
-```bash
-cd NotebookLM-Lite/frontend
 npm run build
+npx playwright test e2e/lectra-saas-journey.spec.ts --reporter=list
 ```
+*Current frontend tests: **4 test suites, 42 tests passing** + Playwright Chromium E2E passing.*
+
+---
+
+## 📚 Launch & Operations Documentation
+- [PROJECT_COMPLETION_AUDIT.md](./PROJECT_COMPLETION_AUDIT.md) — Full baseline audit & prioritized remediation plan
+- [PROJECT_COMPLETION_REPORT.md](./PROJECT_COMPLETION_REPORT.md) — Verified deliverables, external blockers & launch steps
+- [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md) — Supabase migrations, Docker/Cloud Run backend, Vercel frontend & backups
+- [SECURITY_CHECKLIST.md](./SECURITY_CHECKLIST.md) — Verified security controls & pre-launch ops checks
+- [PRODUCTION_LAUNCH_CHECKLIST.md](./PRODUCTION_LAUNCH_CHECKLIST.md) — Release readiness gate
+- [API_DOCUMENTATION.md](./API_DOCUMENTATION.md) — Full REST API reference
+- [.env.example](./.env.example) — Placeholder environment variable reference
 
 ---
 

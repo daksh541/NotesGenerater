@@ -362,7 +362,7 @@ export const AINotesStudioView: React.FC<AINotesStudioViewProps> = ({
             )}
 
             {/* STEP 1: Upload Materials */}
-            <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center space-x-2">
                         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400">
@@ -486,7 +486,7 @@ export const AINotesStudioView: React.FC<AINotesStudioViewProps> = ({
             </div>
 
             {/* STEP 2: Configure Notes */}
-            <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4">
                 <div className="flex items-center space-x-2">
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400">
                         2

@@ -18,15 +18,20 @@ from __future__ import annotations
 import html
 import mimetypes
 import os
+import re
+import secrets
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
+from ...core.services.email_service import email_service
 from ...core.services.lectra_synthesis_service import LectraSynthesisService
+from ...core.services.saas_billing_service import current_month_key, get_plan_config
 from ...domain.lectra import (
     AuthSession,
     ChapterModel,
@@ -41,6 +46,8 @@ from ...domain.lectra import (
     DuplicateCheckResult,
     GenerationStyle,
     MasterNoteContent,
+    MasterNoteVersion,
+    ModerationReport,
     NoteSection,
     NotificationItem,
     PracticeEvaluationResponse,
@@ -62,6 +69,7 @@ from ...domain.lectra import (
     UniversityModel,
     UpdateConversationRequest,
     UploadedSourceItem,
+    UsageEvent,
     UserProfile,
     VerificationStatus,
     VisibilityType,
@@ -69,7 +77,11 @@ from ...domain.lectra import (
     WorkspaceStatus,
     utc_now,
 )
-from ...infrastructure.repositories.lectra_repository import LectraRepository
+from ...infrastructure.repositories import (
+    BaseLectraRepository,
+    LectraRepository,
+    get_lectra_repository,
+)
 from ...infrastructure.supabase_client import (
     create_jwt_token,
     decode_jwt_token,
@@ -89,11 +101,11 @@ _UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 (_UPLOAD_DIR / "originals").mkdir(parents=True, exist_ok=True)
 (_UPLOAD_DIR / "preprocessed").mkdir(parents=True, exist_ok=True)
 
-_repo = LectraRepository(_DB_PATH)
+_repo: BaseLectraRepository = get_lectra_repository(_DB_PATH)
 _service = LectraSynthesisService(repo=_repo, upload_dir=_UPLOAD_DIR)
 
 
-def get_repo() -> LectraRepository:
+def get_repo() -> BaseLectraRepository:
     return _repo
 
 
@@ -101,7 +113,7 @@ def get_service() -> LectraSynthesisService:
     return _service
 
 
-def _issue_session_for_user(user: UserProfile, repo: LectraRepository) -> AuthSession:
+def _issue_session_for_user(user: UserProfile, repo: BaseLectraRepository) -> AuthSession:
     token_data = create_jwt_token(
         subject=user.id,
         email=user.email,
@@ -124,7 +136,7 @@ def _issue_session_for_user(user: UserProfile, repo: LectraRepository) -> AuthSe
 
 def get_optional_user(
     authorization: Optional[str] = Header(None),
-    repo: LectraRepository = Depends(get_repo),
+    repo: BaseLectraRepository = Depends(get_repo),
 ) -> Optional[UserProfile]:
     """Resolves Bearer JWT token if provided; raises 401 if provided token is invalid/expired/revoked."""
     if not authorization:
@@ -138,11 +150,68 @@ def get_optional_user(
     except ValueError as err:
         raise HTTPException(status_code=401, detail=str(err))
 
+    user_id = payload.get("sub", "")
+    email = payload.get("email", "")
+
+    # For registered sessions, check session store revocation
     active_sess = repo.get_active_session(token)
     if not active_sess:
-        raise HTTPException(status_code=401, detail="Session expired or revoked. Please log in again.")
+        # Check if this is a locally-issued LECTRA token or has a session record
+        is_local_token = payload.get("type") in ("access", "refresh")
+        if not is_local_token and hasattr(repo, "_conn") and repo._conn:
+            try:
+                cur = repo._conn.cursor()
+                cur.execute("SELECT 1 FROM auth_sessions WHERE access_token = ?", (token,))
+                if cur.fetchone():
+                    is_local_token = True
+            except Exception:
+                pass
 
-    user = repo.get_user_by_id(payload.get("sub", ""))
+        if is_local_token:
+            raise HTTPException(status_code=401, detail="Session expired or revoked. Please log in again.")
+
+        # Check if it is a verified Supabase Auth JWT token
+        is_supabase_token = (
+            "supabase" in str(payload.get("iss", ""))
+            or "app_metadata" in payload
+        )
+        if not is_supabase_token:
+            raise HTTPException(status_code=401, detail="Session expired or revoked. Please log in again.")
+
+        # Cache or record session for Supabase token
+        try:
+            repo.create_session(
+                user_id=user_id,
+                access_token=token,
+                refresh_token=payload.get("jti", f"sb_{uuid4().hex[:8]}"),
+                expires_at=payload.get("exp", int(time.time()) + 86400),
+            )
+        except Exception:
+            pass
+
+    user = repo.get_user_by_id(user_id)
+    if not user and email:
+        user = repo.get_user_by_email(email)
+
+    # Auto-provision LECTRA profile if authenticated via genuine Supabase Auth
+    if not user and user_id:
+        user_meta = payload.get("user_metadata", {})
+        full_name = user_meta.get("full_name") or (email.split("@")[0].title() if email else "Lectra Student")
+        user = repo.save_user(
+            UserProfile(
+                id=user_id,
+                email=email or f"{user_id}@student.lectra.edu",
+                full_name=full_name,
+                university="Stanford University",
+                course="B.S. Computer Science & AI",
+                section=SectionId.A,
+                role=payload.get("role", "student"),
+                email_verified=bool(payload.get("email_verified", True)),
+                onboarding_completed=False,
+                created_at=utc_now(),
+            )
+        )
+
     if not user:
         raise HTTPException(status_code=401, detail="Authenticated user record no longer exists.")
     return user
@@ -211,7 +280,7 @@ class ResetPasswordRequest(BaseModel):
 
 
 class RefreshSessionRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -227,6 +296,8 @@ class ProfileUpdateRequest(BaseModel):
     bio: Optional[str] = None
     avatar_url: Optional[str] = None
     onboarding_completed: Optional[bool] = None
+    enrolled_subject_ids: Optional[List[str]] = None
+    notification_preferences: Optional[Dict[str, bool]] = None
 
 
 class UpdateMasterNoteRequest(BaseModel):
@@ -383,26 +454,64 @@ class ShareVaultRequest(BaseModel):
     lecture_date: Optional[str] = None
 
 
+def _is_production_env() -> bool:
+    return (
+        os.getenv("LECTRA_ENV", "").lower() == "production"
+        or os.getenv("ENVIRONMENT", "").lower() == "production"
+    )
+
+
+def _validate_password_policy(password: str) -> None:
+    if not password or len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
+    if not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        raise HTTPException(status_code=400, detail="Password must include both letters and numbers.")
+
+
+def _set_auth_cookies(response: Response, refresh_token: str) -> str:
+    is_prod = _is_production_env()
+    csrf_token = secrets.token_urlsafe(24)
+    response.set_cookie(
+        key="lectra_refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=is_prod,
+        samesite="lax",
+        max_age=supabase_config.refresh_ttl_seconds,
+        path="/api/lectra",
+    )
+    response.set_cookie(
+        key="lectra_csrf_token",
+        value=csrf_token,
+        httponly=False,
+        secure=is_prod,
+        samesite="lax",
+        max_age=supabase_config.refresh_ttl_seconds,
+        path="/",
+    )
+    return csrf_token
+
+
 # -------------------------------------------------------------------------
 # 1. Authentication, Onboarding & Profile Routes
 # -------------------------------------------------------------------------
 @router.post("/auth/signup", status_code=status.HTTP_201_CREATED)
 @router.post("/auth/register", status_code=status.HTTP_200_OK)
-def register(req: RegisterRequest, repo: LectraRepository = Depends(get_repo)):
-    if not req.email or "@" not in req.email:
+def register(req: RegisterRequest, response: Response, repo: LectraRepository = Depends(get_repo)):
+    if not req.email or "@" not in req.email or "." not in req.email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="A valid university email address is required.")
-    if not req.password or len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    _validate_password_policy(req.password)
 
     existing = repo.get_user_by_email(req.email)
     if existing:
         raise HTTPException(status_code=400, detail="User with this email already exists")
 
+    # Security invariant: NEVER allow self-assigned elevated roles during public registration.
     new_user = UserProfile(
         email=req.email.lower().strip(),
         password_hash=hash_password(req.password),
         full_name=req.full_name.strip(),
-        university_id=req.university_id,
+        university_id=req.university_id or "univ_stanford",
         university=req.university,
         course_id=req.course_id,
         course=req.course,
@@ -410,52 +519,68 @@ def register(req: RegisterRequest, repo: LectraRepository = Depends(get_repo)):
         subject=req.subject,
         semester=req.semester,
         section=req.section,
-        role=req.role,
+        role="student",
         email_verified=False,
         onboarding_completed=req.onboarding_completed,
     )
     repo.save_user(new_user)
+    repo.get_or_create_subscription(new_user.id)
     verification_token = repo.create_email_verification_token(new_user.id, new_user.email)
+    email_service.send_verification_email(new_user.email, new_user.full_name, verification_token)
     session = _issue_session_for_user(new_user, repo)
+    csrf_token = _set_auth_cookies(response, session.refresh_token)
 
-    return {
+    payload: Dict[str, Any] = {
         "message": "Account created successfully. Please verify your email or complete onboarding.",
         "token": session.access_token,
         "access_token": session.access_token,
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
-        "verification_token": verification_token,
+        "csrf_token": csrf_token,
         "user": new_user,
     }
+    if not _is_production_env():
+        payload["verification_token"] = verification_token
+    return payload
 
 
 @router.post("/auth/login")
-def login(req: LoginRequest, repo: LectraRepository = Depends(get_repo)):
+def login(req: LoginRequest, response: Response, repo: LectraRepository = Depends(get_repo)):
     user = repo.get_user_by_email(req.email)
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
 
     session = _issue_session_for_user(user, repo)
+    csrf_token = _set_auth_cookies(response, session.refresh_token)
     return {
         "message": "Login successful",
         "token": session.access_token,
         "access_token": session.access_token,
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
+        "csrf_token": csrf_token,
         "user": user,
     }
 
 
 @router.post("/auth/logout")
 def logout(
+    response: Response,
     authorization: Optional[str] = Header(None),
+    lectra_refresh_token: Optional[str] = Cookie(None),
     repo: LectraRepository = Depends(get_repo),
 ):
-    if not authorization:
+    if not authorization and not lectra_refresh_token:
         raise HTTPException(status_code=401, detail="No active session token provided.")
-    parts = authorization.strip().split(" ")
-    token = parts[1].strip() if len(parts) == 2 else authorization.strip()
-    revoked = repo.revoke_session(token)
+    revoked = False
+    if authorization:
+        parts = authorization.strip().split(" ")
+        token = parts[1].strip() if len(parts) == 2 else authorization.strip()
+        revoked = repo.revoke_session(token) or revoked
+    if lectra_refresh_token:
+        revoked = repo.revoke_session(lectra_refresh_token) or revoked
+    response.delete_cookie("lectra_refresh_token", path="/api/lectra")
+    response.delete_cookie("lectra_csrf_token", path="/")
     if not revoked:
         raise HTTPException(status_code=401, detail="Session already logged out or invalid.")
     return {"message": "Logged out successfully. Session invalidated."}
@@ -471,15 +596,29 @@ def get_active_session_info(current_user: UserProfile = Depends(get_current_user
 
 
 @router.post("/auth/refresh")
-def refresh_session(req: RefreshSessionRequest, repo: LectraRepository = Depends(get_repo)):
+def refresh_session(
+    response: Response,
+    req: Optional[RefreshSessionRequest] = None,
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    lectra_csrf_token: Optional[str] = Cookie(None),
+    x_csrf_token: Optional[str] = Header(None),
+    repo: LectraRepository = Depends(get_repo),
+):
+    raw_refresh = (req.refresh_token if (req and req.refresh_token) else None) or lectra_refresh_token
+    if not raw_refresh:
+        raise HTTPException(status_code=401, detail="Refresh token is required.")
+    # Enforce CSRF double-submit check when authenticating purely via cookie
+    if (not req or not req.refresh_token) and lectra_refresh_token:
+        if not lectra_csrf_token or not x_csrf_token or lectra_csrf_token != x_csrf_token:
+            raise HTTPException(status_code=403, detail="Invalid CSRF token for cookie-based session refresh.")
     try:
-        payload = decode_jwt_token(req.refresh_token)
+        payload = decode_jwt_token(raw_refresh)
     except ValueError as err:
         raise HTTPException(status_code=401, detail=str(err))
     if payload.get("type") != "refresh":
         raise HTTPException(status_code=401, detail="Provided token is not a refresh token.")
 
-    active = repo.get_active_session(req.refresh_token)
+    active = repo.get_active_session(raw_refresh)
     if not active:
         raise HTTPException(status_code=401, detail="Refresh token has been revoked or expired.")
 
@@ -487,14 +626,16 @@ def refresh_session(req: RefreshSessionRequest, repo: LectraRepository = Depends
     if not user:
         raise HTTPException(status_code=401, detail="User not found.")
 
-    repo.revoke_session(req.refresh_token)
+    repo.revoke_session(raw_refresh)
     session = _issue_session_for_user(user, repo)
+    csrf_token = _set_auth_cookies(response, session.refresh_token)
     return {
         "message": "Session refreshed",
         "token": session.access_token,
         "access_token": session.access_token,
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
+        "csrf_token": csrf_token,
         "user": user,
     }
 
@@ -514,40 +655,47 @@ def verify_email(req: EmailVerificationRequest, repo: LectraRepository = Depends
 def resend_verification(req: ResendVerificationRequest, repo: LectraRepository = Depends(get_repo)):
     user = repo.get_user_by_email(req.email)
     if not user:
+        if _is_production_env():
+            return {"message": "If an account exists for that email, verification instructions have been sent."}
         raise HTTPException(status_code=404, detail="No account found with that email address.")
     token = repo.create_email_verification_token(user.id, user.email)
-    return {
-        "message": "Verification email dispatched.",
-        "verification_token": token,
-    }
+    email_service.send_verification_email(user.email, user.full_name, token)
+    res: Dict[str, Any] = {"message": "Verification email dispatched."}
+    if not _is_production_env():
+        res["verification_token"] = token
+    return res
 
 
 @router.post("/auth/forgot-password")
 def forgot_password(req: ForgotPasswordRequest, repo: LectraRepository = Depends(get_repo)):
     user = repo.get_user_by_email(req.email)
     if not user:
+        if _is_production_env():
+            return {"message": "If an account exists for that email, password reset instructions have been sent."}
         raise HTTPException(status_code=404, detail="No account found with that email address.")
     reset_token = repo.create_password_reset_token(user.id, user.email)
-    return {
-        "message": "Password reset instructions generated.",
-        "reset_token": reset_token,
-    }
+    email_service.send_password_reset_email(user.email, user.full_name, reset_token)
+    res: Dict[str, Any] = {"message": "Password reset instructions generated."}
+    if not _is_production_env():
+        res["reset_token"] = reset_token
+    return res
 
 
 @router.post("/auth/reset-password")
-def reset_password(req: ResetPasswordRequest, repo: LectraRepository = Depends(get_repo)):
-    if not req.new_password or len(req.new_password) < 6:
-        raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
+def reset_password(req: ResetPasswordRequest, response: Response, repo: LectraRepository = Depends(get_repo)):
+    _validate_password_policy(req.new_password)
     updated_user = repo.consume_password_reset_token(req.token, hash_password(req.new_password))
     if not updated_user:
         raise HTTPException(status_code=400, detail="Invalid or expired password reset token.")
     session = _issue_session_for_user(updated_user, repo)
+    csrf_token = _set_auth_cookies(response, session.refresh_token)
     return {
         "message": "Password reset successfully. Previous sessions have been revoked.",
         "token": session.access_token,
         "access_token": session.access_token,
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
+        "csrf_token": csrf_token,
         "user": updated_user,
     }
 
@@ -656,6 +804,10 @@ def update_profile(
         user.avatar_url = req.avatar_url
     if req.onboarding_completed is not None:
         user.onboarding_completed = req.onboarding_completed
+    if req.enrolled_subject_ids is not None:
+        user.enrolled_subject_ids = req.enrolled_subject_ids
+    if req.notification_preferences is not None:
+        user.notification_preferences = {**user.notification_preferences, **req.notification_preferences}
 
     repo.save_user(user)
     return {"message": "Profile updated", "user": user}
@@ -1132,6 +1284,18 @@ async def process_lecture_upload(
 ):
     effective_uid = opt_user.id if opt_user else user_id
     effective_name = opt_user.full_name if opt_user else user_name
+    # Enforce monthly SaaS quota for authenticated users
+    if opt_user:
+        usage = repo.get_monthly_usage(opt_user.id, current_month_key())
+        if usage.note_generations_used >= usage.note_generations_limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Monthly note generation limit reached ({usage.note_generations_used}/{usage.note_generations_limit}) "
+                    f"on the {usage.plan.value} plan. Upgrade to Student Plus for higher limits."
+                ),
+            )
+
     if not files:
         raise HTTPException(status_code=400, detail="At least one file must be uploaded")
 
@@ -1329,6 +1493,24 @@ def update_master_note(
     if note.user_id != uid:
         raise HTTPException(status_code=403, detail="RLS Policy Violation: Students cannot edit another student's private notes.")
 
+    # Snapshot previous version before overwriting
+    try:
+        repo.save_note_version(
+            MasterNoteVersion(
+                lecture_id=lecture_id,
+                master_note_id=note.id,
+                version=note.version or 1,
+                title=note.title,
+                summary=note.summary,
+                user_markdown_override=note.user_markdown_override,
+                sections=note.sections,
+                edited_by=uid,
+                change_note="Auto-snapshot prior to edit",
+            )
+        )
+    except Exception:
+        pass
+
     if req.title:
         note.title = req.title
     if req.summary:
@@ -1368,15 +1550,22 @@ def delete_master_note(
 async def regenerate_master_note_section(
     lecture_id: str,
     req: RegenerateSectionRequest,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    repo: LectraRepository = Depends(get_repo),
     service: LectraSynthesisService = Depends(get_service),
 ):
+    req_uid = _resolve_export_user_id(opt_user, lectra_refresh_token, repo)
     try:
         updated_note = await service.regenerate_note_section(
             lecture_id=lecture_id,
             section_index=req.section_index,
             custom_instruction=req.instruction,
+            requesting_user_id=req_uid,
         )
         return {"message": "Section regenerated from grounded sources", "note": updated_note}
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     except ValueError as err:
         raise HTTPException(status_code=404, detail=str(err))
 
@@ -1385,13 +1574,23 @@ async def regenerate_master_note_section(
 async def ask_master_note_question(
     lecture_id: str,
     req: AskSourceQuestionRequest,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    repo: LectraRepository = Depends(get_repo),
     service: LectraSynthesisService = Depends(get_service),
 ):
     if not req.question or not req.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
+    req_uid = _resolve_export_user_id(opt_user, lectra_refresh_token, repo)
     try:
-        result = await service.answer_source_question(lecture_id=lecture_id, question=req.question)
+        result = await service.answer_source_question(
+            lecture_id=lecture_id,
+            question=req.question,
+            requesting_user_id=req_uid,
+        )
         return result
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     except ValueError as err:
         raise HTTPException(status_code=404, detail=str(err))
 
@@ -1705,8 +1904,27 @@ def upvote_vault_note(req: UpvoteRequest, repo: LectraRepository = Depends(get_r
 
 
 @router.post("/vault/report")
-def report_vault_note(req: ReportNoteRequest, repo: LectraRepository = Depends(get_repo)):
+def report_vault_note(
+    req: ReportNoteRequest,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    repo: LectraRepository = Depends(get_repo),
+):
     repo.report_vault_note(req.vault_note_id, req.reason, req.reporter_name)
+    vn = repo.get_vault_note(req.vault_note_id)
+    try:
+        repo.save_moderation_report(
+            ModerationReport(
+                vault_note_id=req.vault_note_id,
+                lecture_id=vn.lecture_id if vn else None,
+                target_title=vn.title if vn else req.vault_note_id,
+                reporter_id=opt_user.id if opt_user else None,
+                reporter_name=opt_user.full_name if opt_user else req.reporter_name,
+                reason=req.reason,
+                status="open",
+            )
+        )
+    except Exception:
+        pass
     return {"message": "Inaccuracy report submitted for review"}
 
 
@@ -1853,8 +2071,16 @@ def list_quiz_questions(
 
 
 @router.get("/study-kits/{lecture_id}")
-def get_study_kit(lecture_id: str, repo: LectraRepository = Depends(get_repo)):
-    kit = repo.get_study_kit(lecture_id)
+def get_study_kit(
+    lecture_id: str,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    repo: BaseLectraRepository = Depends(get_repo),
+):
+    uid = opt_user.id if opt_user else None
+    try:
+        kit = repo.get_study_kit(lecture_id, requesting_user_id=uid)
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     if not kit:
         raise HTTPException(status_code=404, detail="Study kit not found for this lecture")
     return kit
@@ -1995,7 +2221,7 @@ def get_quiz_attempts(
     opt_user: Optional[UserProfile] = Depends(get_optional_user),
     repo: LectraRepository = Depends(get_repo),
 ):
-    effective_uid = user_id or (opt_user.id if opt_user else None)
+    effective_uid = opt_user.id if opt_user else user_id
     return repo.list_quiz_attempts(kit_id=lecture_id, user_id=effective_uid)
 
 
@@ -2038,20 +2264,23 @@ def evaluate_practice_question(
 @router.get("/export/study-kit/pdf/{kit_id}", response_class=HTMLResponse)
 def export_study_kit_pdf(
     kit_id: str,
-    mode: str = Query("all", description="one_page | detailed | last_minute | all"),
+    mode: str = Query("all", pattern="^(one_page|detailed|last_minute|all)$", description="one_page | detailed | last_minute | all"),
     repo: LectraRepository = Depends(get_repo),
 ):
     kit = repo.get_study_kit(kit_id)
     if not kit:
         raise HTTPException(status_code=404, detail="Study kit not found")
 
-    takeaways_html = "".join(f"<li>{t}</li>" for t in kit.key_takeaways)
+    def _e(v: Any) -> str:
+        return html.escape(str(v or ""), quote=True)
+
+    takeaways_html = "".join(f"<li>{_e(t)}</li>" for t in kit.key_takeaways)
     definitions_html = "".join(
-        f"<li><strong>{d.term}:</strong> {d.definition} <em>({d.context or 'Core Concept'})</em></li>"
+        f"<li><strong>{_e(d.term)}:</strong> {_e(d.definition)} <em>({_e(d.context or 'Core Concept')})</em></li>"
         for d in kit.revision_sheet.core_definitions
     )
     formulas_html = "".join(
-        f'<div class="formula-box"><strong>Formula:</strong> {f.latex_or_text}<br><small>{f.explanation}</small></div>'
+        f'<div class="formula-box"><strong>Formula:</strong> {_e(f.latex_or_text)}<br><small>{_e(f.explanation)}</small></div>'
         for f in kit.revision_sheet.critical_formulas
     )
     tips_html = "".join(f"<li>{tip}</li>" for tip in kit.revision_sheet.professor_tips)
@@ -2385,46 +2614,108 @@ def mark_notifications_read(
 
 
 @router.get("/realtime/events")
-def get_realtime_events(since_seq: int = Query(0, ge=0)):
+def get_realtime_events(
+    since_seq: int = Query(0, ge=0),
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+):
+    req_uid = opt_user.id if opt_user else None
+    raw_events = realtime_broker.get_events_since(since_seq=since_seq)
+    filtered = [
+        e
+        for e in raw_events
+        if e.get("table") in ("community_contributions", "subjects", "professors")
+        or (req_uid is not None and e.get("user_id") == req_uid)
+    ]
     return {
-        "events": realtime_broker.get_events_since(since_seq=since_seq),
+        "events": filtered,
     }
 
 
+def _resolve_export_user_id(
+    opt_user: Optional[UserProfile],
+    lectra_refresh_token: Optional[str],
+    repo: BaseLectraRepository,
+) -> Optional[str]:
+    if opt_user:
+        return opt_user.id
+    if lectra_refresh_token:
+        try:
+            payload = decode_jwt_token(lectra_refresh_token)
+            if repo.get_active_session(lectra_refresh_token):
+                return payload.get("sub")
+        except Exception:
+            return None
+    return None if _is_production_env() else "usr_lectra_default"
+
+
 # -------------------------------------------------------------------------
-# 11. Document Export (Real PDF, DOCX, Markdown Downloads)
+# 11. Document Export (Real PDF, DOCX, Markdown Downloads — XSS & Header Hardened)
 # -------------------------------------------------------------------------
 @router.get("/export/markdown/{lecture_id}")
-def export_markdown(lecture_id: str, repo: LectraRepository = Depends(get_repo)):
-    note = repo.get_master_note(lecture_id)
+def export_markdown(
+    lecture_id: str,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    repo: LectraRepository = Depends(get_repo),
+):
+    req_uid = _resolve_export_user_id(opt_user, lectra_refresh_token, repo)
+    try:
+        note = repo.get_master_note(lecture_id, requesting_user_id=req_uid)
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     if not note:
         raise HTTPException(status_code=404, detail="Master note not found")
 
     content = note.user_markdown_override or note.ai_synthesized_markdown or f"# {note.title}\n\n{note.summary}\n"
+    safe_subj = re.sub(r"[^A-Za-z0-9._\-]", "_", note.subject_code or "LECTRA")
+    safe_chap = re.sub(r"[^A-Za-z0-9._\-]", "_", note.chapter or "Notes")
     headers = {
-        "Content-Disposition": f'attachment; filename="LECTRA_{note.subject_code}_{note.chapter.replace(" ", "_")}.md"'
+        "Content-Disposition": f'attachment; filename="LECTRA_{safe_subj}_{safe_chap}.md"'
     }
     return Response(content=content, media_type="text/markdown", headers=headers)
 
 
 @router.get("/export/pdf/{lecture_id}", response_class=HTMLResponse)
-def export_printable_pdf_html(lecture_id: str, repo: LectraRepository = Depends(get_repo)):
-    note = repo.get_master_note(lecture_id)
+def export_printable_pdf_html(
+    lecture_id: str,
+    format: str = Query("html", pattern="^(html|binary)$"),
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    repo: LectraRepository = Depends(get_repo),
+):
+    req_uid = _resolve_export_user_id(opt_user, lectra_refresh_token, repo)
+    try:
+        note = repo.get_master_note(lecture_id, requesting_user_id=req_uid)
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     if not note:
         raise HTTPException(status_code=404, detail="Master note not found")
 
+    if format == "binary":
+        pdf_bytes = LectraSynthesisService.build_binary_pdf_bytes(note)
+        safe_subj = re.sub(r"[^A-Za-z0-9._\-]", "_", note.subject_code or "LECTRA")
+        safe_chap = re.sub(r"[^A-Za-z0-9._\-]", "_", note.chapter or "Notes")
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="LECTRA_{safe_subj}_{safe_chap}.pdf"'},
+        )
+
     diagrams = repo.get_diagrams_for_lecture(lecture_id)
+
+    def _esc(val: Any) -> str:
+        return html.escape(str(val or ""), quote=True)
 
     tables_html = ""
     for tbl in note.tables:
-        header_row = "".join(f"<th style='border:1px solid #CBD5E1;padding:8px;background:#F1F5F9;text-align:left;'>{h}</th>" for h in tbl.headers)
+        header_row = "".join(f"<th style='border:1px solid #CBD5E1;padding:8px;background:#F1F5F9;text-align:left;'>{_esc(h)}</th>" for h in tbl.headers)
         body_rows = "".join(
-            "<tr>" + "".join(f"<td style='border:1px solid #CBD5E1;padding:8px;'>{c}</td>" for c in row) + "</tr>"
+            "<tr>" + "".join(f"<td style='border:1px solid #CBD5E1;padding:8px;'>{_esc(c)}</td>" for c in row) + "</tr>"
             for row in tbl.rows
         )
         tables_html += f"""
         <div style="margin: 14px 0;">
-          <h4>{tbl.title} <small style="color:#64748B;">({tbl.source})</small></h4>
+          <h4>{_esc(tbl.title)} <small style="color:#64748B;">({_esc(tbl.source)})</small></h4>
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
             <thead><tr>{header_row}</tr></thead>
             <tbody>{body_rows}</tbody>
@@ -2434,11 +2725,12 @@ def export_printable_pdf_html(lecture_id: str, repo: LectraRepository = Depends(
 
     diagrams_html = ""
     for d in diagrams:
+        safe_svg = LectraSynthesisService.sanitize_svg(d.svg_code) if d.svg_code else None
         diagrams_html += f"""
         <div style="border:1px solid #E2E8F0;border-radius:8px;padding:12px;margin:12px 0;">
-          <strong>{d.title}</strong> <span style="font-size:11px;color:#64748B;">({d.diagram_type} • Confidence: {int(d.confidence * 100)}%)</span>
-          <p style="font-size:13px;color:#334155;">{d.caption}</p>
-          {d.svg_code if d.svg_code else f"<pre style='background:#F8FAFC;padding:10px;border-radius:6px;font-size:12px;'>{d.mermaid_code}</pre>"}
+          <strong>{_esc(d.title)}</strong> <span style="font-size:11px;color:#64748B;">({_esc(d.diagram_type)} • Confidence: {int(d.confidence * 100)}%)</span>
+          <p style="font-size:13px;color:#334155;">{_esc(d.caption)}</p>
+          {safe_svg if safe_svg else f"<pre style='background:#F8FAFC;padding:10px;border-radius:6px;font-size:12px;'>{_esc(d.mermaid_code)}</pre>"}
         </div>
         """
 
@@ -2446,11 +2738,11 @@ def export_printable_pdf_html(lecture_id: str, repo: LectraRepository = Depends(
     if note.uncertain_words or note.needs_verification or note.source_conflicts:
         uncertain_html += "<ul>"
         for uw in note.uncertain_words:
-            uncertain_html += f"<li><strong>[Uncertain Handwriting: {uw.word_or_phrase}]</strong> (Confidence: {int(uw.confidence * 100)}%) — {uw.reason} <em>[{uw.source_doc or uw.source_file}]</em></li>"
+            uncertain_html += f"<li><strong>[Uncertain Handwriting: {_esc(uw.word_or_phrase)}]</strong> (Confidence: {int(uw.confidence * 100)}%) — {_esc(uw.reason)} <em>[{_esc(uw.source_doc or uw.source_file)}]</em></li>"
         for nv in note.needs_verification:
-            uncertain_html += f"<li><strong>{nv.item}:</strong> {nv.reason} <em>[{nv.source_doc or ''}]</em></li>"
+            uncertain_html += f"<li><strong>{_esc(nv.item)}:</strong> {_esc(nv.reason)} <em>[{_esc(nv.source_doc or '')}]</em></li>"
         for cf in note.source_conflicts:
-            uncertain_html += f"<li><strong>[Conflict Flagged — {cf.topic}]:</strong> Reference: {cf.reference_statement} | Classroom: {cf.classroom_statement} | Resolution: {cf.resolution_note}</li>"
+            uncertain_html += f"<li><strong>[Conflict Flagged — {_esc(cf.topic)}]:</strong> Reference: {_esc(cf.reference_statement)} | Classroom: {_esc(cf.classroom_statement)} | Resolution: {_esc(cf.resolution_note)}</li>"
         uncertain_html += "</ul>"
     else:
         uncertain_html = "<p style='color:#64748B;font-size:13px;'>No uncertain tokens or conflicts flagged.</p>"
@@ -2651,15 +2943,25 @@ def export_printable_pdf_html(lecture_id: str, repo: LectraRepository = Depends(
 
 
 @router.get("/export/docx/{lecture_id}")
-def export_docx(lecture_id: str, repo: LectraRepository = Depends(get_repo)):
-    note = repo.get_master_note(lecture_id)
+def export_docx(
+    lecture_id: str,
+    opt_user: Optional[UserProfile] = Depends(get_optional_user),
+    lectra_refresh_token: Optional[str] = Cookie(None),
+    repo: LectraRepository = Depends(get_repo),
+):
+    req_uid = _resolve_export_user_id(opt_user, lectra_refresh_token, repo)
+    try:
+        note = repo.get_master_note(lecture_id, requesting_user_id=req_uid)
+    except PermissionError as err:
+        raise HTTPException(status_code=403, detail=str(err))
     if not note:
         raise HTTPException(status_code=404, detail="Master note not found")
 
     docx_bytes = LectraSynthesisService.build_docx_bytes(note)
-    safe_chapter = note.chapter.replace(" ", "_").replace("/", "_")
+    safe_subj = re.sub(r"[^A-Za-z0-9._\-]", "_", note.subject_code or "LECTRA")
+    safe_chapter = re.sub(r"[^A-Za-z0-9._\-]", "_", note.chapter or "Notes")
     headers = {
-        "Content-Disposition": f'attachment; filename="LECTRA_{note.subject_code}_{safe_chapter}.docx"'
+        "Content-Disposition": f'attachment; filename="LECTRA_{safe_subj}_{safe_chapter}.docx"'
     }
     return Response(
         content=docx_bytes,

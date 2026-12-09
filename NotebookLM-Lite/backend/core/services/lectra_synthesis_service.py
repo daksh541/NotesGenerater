@@ -44,6 +44,7 @@ from ...domain.lectra import (
     GenerationStyle,
     ImagePreprocessingReport,
     MasterNoteContent,
+    MasterNoteVersion,
     MCQQuestion,
     NoteSection,
     NoteTable,
@@ -65,11 +66,12 @@ from ...domain.lectra import (
     SubjectModel,
     UncertainWordItem,
     UploadedSourceItem,
+    UsageEvent,
     VerificationNeedItem,
     VerificationStatus,
     utc_now,
 )
-from ...infrastructure.repositories.lectra_repository import LectraRepository
+from ...infrastructure.repositories.base_repository import BaseLectraRepository
 from .image_preprocessor import ImagePreprocessor
 
 logger = logging.getLogger(__name__)
@@ -81,7 +83,7 @@ MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024  # 50 MB
 class LectraSynthesisService:
     def __init__(
         self,
-        repo: LectraRepository,
+        repo: BaseLectraRepository,
         upload_dir: str | Path = "./uploads",
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
@@ -95,15 +97,40 @@ class LectraSynthesisService:
         self.originals_dir.mkdir(parents=True, exist_ok=True)
         self.preprocessed_dir.mkdir(parents=True, exist_ok=True)
 
-        self.api_key = (
-            api_key
-            or os.getenv("OPENAI_API_KEY")
-            or os.getenv("GEMINI_API_KEY")
-            or os.getenv("ANTHROPIC_API_KEY")
-            or ""
+        self.openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        self.gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        self.api_key = (api_key or self.openai_key or self.gemini_key or self.anthropic_key or "").strip()
+        self.provider = (
+            "openai"
+            if (api_key or self.openai_key)
+            else ("gemini" if self.gemini_key else ("anthropic" if self.anthropic_key else "offline_fallback"))
         )
         self.base_url = (base_url or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
-        self.model_name = model_name or os.getenv("VISION_MODEL_NAME", "gpt-4o")
+        self.model_name = model_name or os.getenv(
+            "VISION_MODEL_NAME",
+            "gemini-2.0-flash" if self.provider == "gemini" else "gpt-4o",
+        )
+
+    @staticmethod
+    def sanitize_svg(svg_code: Optional[str]) -> Optional[str]:
+        """Strips script tags, event handlers, javascript: URIs, and foreignObject from SVG."""
+        if not svg_code:
+            return svg_code
+        cleaned = re.sub(r"(?is)<script[^>]*>.*?</script>", "", svg_code)
+        cleaned = re.sub(r"(?is)<foreignObject[^>]*>.*?</foreignObject>", "", cleaned)
+        cleaned = re.sub(r"(?i)\son[a-z]+\s*=\s*(['\"]).*?\1", "", cleaned)
+        cleaned = re.sub(r"(?i)javascript\s*:", "", cleaned)
+        return cleaned
+
+    @staticmethod
+    def _detect_image_mime(file_path: Path, raw_bytes: Optional[bytes] = None) -> str:
+        header = raw_bytes[:12] if raw_bytes is not None else file_path.read_bytes()[:12]
+        if header.startswith(b"\x89PNG"):
+            return "image/png"
+        if header.startswith(b"RIFF") and b"WEBP" in header:
+            return "image/webp"
+        return "image/jpeg"
 
     # ------------------------------------------------------------------
     # 1. File Validation & Security
@@ -151,11 +178,20 @@ class LectraSynthesisService:
         }
         mime_type = mime_map.get(ext, "application/octet-stream")
 
-        # Check file signatures where applicable
+        # Check file magic-byte signatures where applicable
+        if ext in (".jpg", ".jpeg") and not content.startswith(b"\xff\xd8\xff"):
+            return False, mime_type, f"File '{safe_name}' does not have a valid JPEG header."
+        if ext == ".png" and not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            # Reject clearly corrupt/HTML payloads masquerading as PNG (allow SVG-XML only if not script)
+            if not content.lstrip().startswith(b"<svg"):
+                return False, mime_type, f"File '{safe_name}' does not have a valid PNG header."
+        if ext == ".webp" and not (content.startswith(b"RIFF") and content[8:12] == b"WEBP"):
+            return False, mime_type, f"File '{safe_name}' does not have a valid WEBP header."
         if ext == ".pdf" and not content.startswith(b"%PDF"):
-            # Allow text-based synthetic test PDFs in unit tests if valid UTF-8, else verify PDF header
             try:
-                content[:128].decode("utf-8")
+                decoded = content[:128].decode("utf-8")
+                if "<script" in decoded.lower():
+                    return False, mime_type, f"File '{safe_name}' contains disallowed script content."
             except Exception:
                 return False, mime_type, f"File '{safe_name}' does not have a valid PDF header."
 
@@ -190,7 +226,11 @@ class LectraSynthesisService:
         target_image_path = file_path
 
         try:
-            prep_data = ImagePreprocessor.preprocess_whiteboard_image(file_path, self.preprocessed_dir)
+            prep_data = await asyncio.to_thread(
+                ImagePreprocessor.preprocess_whiteboard_image,
+                file_path,
+                self.preprocessed_dir,
+            )
             prep_report = ImagePreprocessingReport(
                 original_filename=filename,
                 original_path=str(file_path),
@@ -244,7 +284,8 @@ class LectraSynthesisService:
     ) -> Optional[Dict[str, Any]]:
         if not self.api_key:
             return None
-        b64 = self._encode_file_base64(image_path)
+        b64 = await asyncio.to_thread(self._encode_file_base64, image_path)
+        mime = self._detect_image_mime(image_path)
         prompt = (
             f"You are LECTRA's OCR & Handwriting Recognition Engine analyzing '{filename}' "
             f"for {subject_name} ({chapter}, Prof. {professor_name}). "
@@ -252,28 +293,54 @@ class LectraSynthesisService:
             "(with latex_or_text, explanation, variables), labels, tables (title, headers, rows), "
             "diagram_descriptions (type, title, nodes, edges), overall_confidence (0.0-1.0), "
             "and uncertain_words (word_or_phrase, confidence, context_line, reason). "
-            "Never silently invent missing text; mark illegible words as [uncertain: ...]. Return pure JSON."
+            "Strictly distinguish observed text from inference. Never invent professor statements or "
+            "fabricate text from unreadable regions; mark illegible words as [uncertain: ...]. Return pure JSON."
         )
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": self.model_name,
-            "messages": [
-                {"role": "system", "content": "Return valid JSON only."},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    ],
-                },
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.1,
-        }
         async with httpx.AsyncClient(timeout=45.0) as client:
+            if self.provider == "gemini" and self.gemini_key:
+                gemini_url = (
+                    f"https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{self.model_name}:generateContent?key={self.gemini_key}"
+                )
+                g_payload = {
+                    "contents": [
+                        {
+                            "parts": [
+                                {"text": prompt},
+                                {"inline_data": {"mime_type": mime, "data": b64}},
+                            ]
+                        }
+                    ],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+                }
+                resp = await client.post(gemini_url, json=g_payload)
+                if resp.status_code == 200:
+                    candidates = resp.json().get("candidates") or []
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts") or []
+                        if parts and parts[0].get("text"):
+                            return json.loads(parts[0]["text"])
+                return None
+
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": self.model_name,
+                "messages": [
+                    {"role": "system", "content": "Return valid JSON only."},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                        ],
+                    },
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.1,
+            }
             resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
             if resp.status_code == 200:
                 content = resp.json()["choices"][0]["message"]["content"]
@@ -1567,6 +1634,7 @@ class LectraSynthesisService:
         uploaded_files: List[Tuple[str, Path, SourceMaterialType]],
         user_id: str,
         user_name: str,
+        share_to_vault_consent: bool = False,
     ) -> MasterNoteContent:
         """
         Executes the real 10-stage background processing workflow:
@@ -1797,42 +1865,82 @@ class LectraSynthesisService:
             await asyncio.sleep(0.1)
 
             # ----------------------------------------------------
-            # STAGE 9: Save to Database
+            # STAGE 9: Save to Database (Private by default; explicit consent required for Vault)
             # ----------------------------------------------------
             self._update_job_stage(
                 job, 9, "Save to Database", 96,
-                "Persisting Master Notes, Smart Diagrams, Study Kit, and Section Vault records..."
+                "Persisting Master Notes, initial version snapshot, Smart Diagrams, and Study Kit..."
             )
             self.repo.save_master_note(master_note)
+            # Persist Version 1 snapshot for full version history & restore
+            try:
+                self.repo.save_note_version(
+                    MasterNoteVersion(
+                        lecture_id=lecture_id,
+                        master_note_id=master_note.id,
+                        version=master_note.version,
+                        title=master_note.title,
+                        summary=master_note.summary,
+                        user_markdown_override=master_note.user_markdown_override,
+                        sections=master_note.sections,
+                        edited_by=user_id,
+                        change_note="Initial 10-stage AI synthesis",
+                    )
+                )
+            except Exception as ver_err:
+                logger.warning("Failed to persist initial note version snapshot: %s", ver_err)
+
             for diag in smart_diagrams:
+                diag.svg_code = self.sanitize_svg(diag.svg_code)
                 self.repo.save_diagram(diag)
             self.repo.save_study_kit(study_kit)
 
-            vault_note = SectionVaultNote(
-                id=f"vlt_{uuid4().hex[:10]}",
-                lecture_id=lecture_id,
-                title=title,
-                chapter=chapter,
-                subject_id=subject_id,
-                subject_name=subject_name,
-                subject_code=subject_code,
-                professor=professor_name,
-                section=section,
-                source_sections=source_sections,
-                lecture_date=utc_now()[:10],
-                contributor_id=user_id,
-                contributor_name=user_name,
-                verification_status=(
-                    VerificationStatus.SOURCE_VERIFIED
-                    if ref_results
-                    else (VerificationStatus.COMMUNITY_REVIEWED if len(source_sections) > 1 else VerificationStatus.UNVERIFIED)
-                ),
-                upvotes=1,
-                summary=master_note.summary,
-                download_available=True,
-                tags=[subject_code, f"Section {section.value}", "AI Master Note"],
-            )
-            self.repo.save_vault_note(vault_note)
+            # Record usage metering for SaaS quota tracking
+            try:
+                est_tokens = max(1200, len(master_note.ai_synthesized_markdown) // 3)
+                total_bytes = sum(s.file_size_bytes for s in sources_saved)
+                self.repo.record_usage_event(
+                    UsageEvent(
+                        user_id=user_id,
+                        event_type="note_generation",
+                        quantity=1,
+                        storage_bytes=total_bytes,
+                        ai_tokens=est_tokens,
+                        metadata={"lecture_id": lecture_id, "provider": self.provider},
+                    )
+                )
+            except Exception as usg_err:
+                logger.warning("Usage metering skipped: %s", usg_err)
+
+            # Privacy invariant: NEVER auto-publish private student notes to the Section Vault
+            # unless explicit_permission_granted was affirmatively requested.
+            if share_to_vault_consent:
+                vault_note = SectionVaultNote(
+                    id=f"vlt_{uuid4().hex[:10]}",
+                    lecture_id=lecture_id,
+                    title=title,
+                    chapter=chapter,
+                    subject_id=subject_id,
+                    subject_name=subject_name,
+                    subject_code=subject_code,
+                    professor=professor_name,
+                    section=section,
+                    source_sections=source_sections,
+                    lecture_date=utc_now()[:10],
+                    contributor_id=user_id,
+                    contributor_name=user_name,
+                    verification_status=(
+                        VerificationStatus.SOURCE_VERIFIED
+                        if ref_results
+                        else (VerificationStatus.COMMUNITY_REVIEWED if len(source_sections) > 1 else VerificationStatus.UNVERIFIED)
+                    ),
+                    explicit_permission_granted=True,
+                    upvotes=1,
+                    summary=master_note.summary,
+                    download_available=True,
+                    tags=[subject_code, f"Section {section.value}", "AI Master Note"],
+                )
+                self.repo.save_vault_note(vault_note)
 
             self.repo.save_notification(
                 NotificationItem(
@@ -1911,15 +2019,16 @@ class LectraSynthesisService:
         self,
         lecture_id: str,
         question: str,
+        requesting_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Answers a student's question strictly grounded in the lecture's uploaded sources
         and synthesized Master Note sections, returning exact citations.
         """
-        note = self.repo.get_master_note(lecture_id)
+        note = self.repo.get_master_note(lecture_id, requesting_user_id=requesting_user_id)
         if not note:
             raise ValueError(f"Master note for lecture '{lecture_id}' not found")
-        sources = self.repo.get_sources_for_lecture(lecture_id)
+        sources = self.repo.get_sources_for_lecture(lecture_id, requesting_user_id=requesting_user_id)
 
         q_lower = question.lower().strip()
         matched_citations: List[Dict[str, str]] = []
@@ -2035,16 +2144,17 @@ class LectraSynthesisService:
         lecture_id: str,
         section_index: int = 0,
         custom_instruction: Optional[str] = None,
+        requesting_user_id: Optional[str] = None,
     ) -> MasterNoteContent:
         """
         Regenerates a specific section of the Master Note from its grounded sources
         and updates the persisted document.
         """
-        note = self.repo.get_master_note(lecture_id)
+        note = self.repo.get_master_note(lecture_id, requesting_user_id=requesting_user_id)
         if not note:
             raise ValueError(f"Master note '{lecture_id}' not found")
 
-        sources = self.repo.get_sources_for_lecture(lecture_id)
+        sources = self.repo.get_sources_for_lecture(lecture_id, requesting_user_id=requesting_user_id)
         src_names = ", ".join(s.original_filename for s in sources) if sources else "Classroom Whiteboard & Reference PDF"
         focus_suffix = f" (Focused on: {custom_instruction.strip()})" if custom_instruction and custom_instruction.strip() else ""
 
@@ -2916,6 +3026,8 @@ This comprehensive revision guide synthesizes official syllabus references with 
             '<Default Extension="xml" ContentType="application/xml"/>'
             '<Override PartName="/word/document.xml" '
             'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/word/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
             '</Types>'
         )
 
@@ -2928,9 +3040,131 @@ This comprehensive revision guide synthesizes official syllabus references with 
             '</Relationships>'
         )
 
+        doc_rels_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+            'Target="styles.xml"/>'
+            '</Relationships>'
+        )
+
+        styles_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:style w:type="paragraph" w:styleId="Heading2">'
+            '<w:name w:val="heading 2"/>'
+            '<w:rPr><w:b/><w:color w:val="0D1C15"/><w:sz w:val="28"/></w:rPr>'
+            '</w:style>'
+            '</w:styles>'
+        )
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("[Content_Types].xml", content_types_xml)
             zf.writestr("_rels/.rels", rels_xml)
+            zf.writestr("word/_rels/document.xml.rels", doc_rels_xml)
+            zf.writestr("word/styles.xml", styles_xml)
             zf.writestr("word/document.xml", document_xml)
         return buf.getvalue()
+
+    @staticmethod
+    def build_binary_pdf_bytes(note: MasterNoteContent) -> bytes:
+        """Generates a real, standards-compliant multi-page binary PDF (%PDF-1.4)."""
+        raw_lines: List[str] = [
+            f"LECTRA MASTER NOTES: {note.title}",
+            f"Subject: {note.subject_code} - {note.subject_name} | Chapter: {note.chapter}",
+            f"Professor: {note.professor} | Section: {note.section.value} | Version: v{note.version}",
+            "-" * 78,
+            "1. OVERVIEW",
+            note.summary or "",
+            "",
+            "2. DETAILED NOTES",
+        ]
+        for sec in note.sections:
+            raw_lines.append(f"[{sec.origin_type.upper()}] {sec.heading}")
+            raw_lines.append(sec.content or "")
+            if sec.professor_emphasis:
+                raw_lines.append(f"  Professor Emphasis: {sec.professor_emphasis}")
+            raw_lines.append("")
+        if note.key_definitions:
+            raw_lines.append("3. KEY DEFINITIONS")
+            for d in note.key_definitions:
+                raw_lines.append(f"  * {d.term}: {d.definition}")
+            raw_lines.append("")
+        if note.important_formulas:
+            raw_lines.append("4. IMPORTANT FORMULAS")
+            for f in note.important_formulas:
+                raw_lines.append(f"  * {f.latex_or_text} -- {f.explanation}")
+            raw_lines.append("")
+        if note.key_takeaways:
+            raw_lines.append("5. KEY TAKEAWAYS")
+            for kt in note.key_takeaways:
+                raw_lines.append(f"  * {kt}")
+            raw_lines.append("")
+        if note.citations:
+            raw_lines.append("6. SOURCE REFERENCES")
+            for c in note.citations:
+                raw_lines.append(f"  * {c.source_name} ({c.source_type}, {c.page_or_region})")
+
+        # Word-wrap to 82 chars per line and sanitize to ASCII for built-in Helvetica font
+        wrapped: List[str] = []
+        for line in raw_lines:
+            ascii_line = (line or "").encode("latin-1", "replace").decode("latin-1")
+            if not ascii_line:
+                wrapped.append("")
+                continue
+            while len(ascii_line) > 84:
+                cut = ascii_line.rfind(" ", 0, 84)
+                if cut <= 20:
+                    cut = 84
+                wrapped.append(ascii_line[:cut])
+                ascii_line = ascii_line[cut:].lstrip()
+            wrapped.append(ascii_line)
+
+        lines_per_page = 48
+        pages_lines = [wrapped[i : i + lines_per_page] for i in range(0, max(len(wrapped), 1), lines_per_page)]
+
+        def _pdf_escape(s: str) -> str:
+            return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+        objects: List[bytes] = []
+        # Obj 1: Catalog, Obj 2: Pages, Obj 3: Font
+        objects.append(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        page_obj_ids = [4 + i * 2 for i in range(len(pages_lines))]
+        kids_str = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+        objects.append(f"2 0 obj << /Type /Pages /Kids [{kids_str}] /Count {len(page_obj_ids)} >> endobj\n".encode("ascii"))
+        objects.append(b"3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+
+        for idx, plines in enumerate(pages_lines):
+            page_id = 4 + idx * 2
+            content_id = page_id + 1
+            stream_cmds = ["BT", "/F1 10 Tf", "50 750 Td", "14 TL"]
+            for ln in plines:
+                stream_cmds.append(f"({_pdf_escape(ln)}) Tj T*")
+            stream_cmds.append(f"(Page {idx + 1} of {len(pages_lines)} - LECTRA Academic Platform) Tj")
+            stream_cmds.append("ET")
+            stream_bytes = "\n".join(stream_cmds).encode("latin-1")
+            objects.append(
+                f"{page_id} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >> endobj\n".encode("ascii")
+            )
+            objects.append(
+                f"{content_id} 0 obj << /Length {len(stream_bytes)} >> stream\n".encode("ascii")
+                + stream_bytes
+                + b"\nendstream endobj\n"
+            )
+
+        out = bytearray(b"%PDF-1.4\n")
+        offsets: List[int] = [0]
+        for obj in objects:
+            offsets.append(len(out))
+            out.extend(obj)
+        xref_pos = len(out)
+        out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+        for off in offsets[1:]:
+            out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+        out.extend(
+            f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+        )
+        return bytes(out)

@@ -314,8 +314,9 @@ def test_health_exposes_actual_vector_backend(monkeypatch):
 
     response = client.get("/health")
 
-    assert response.status_code == 503
-    assert response.json()["status"] == "unhealthy"
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["critical_dependencies_healthy"] is True
     storage = response.json()["storage"]
     assert storage["actual_vector_backend"] == "unavailable"
     assert storage["native_available"] is False
@@ -324,6 +325,7 @@ def test_health_exposes_actual_vector_backend(monkeypatch):
 def test_health_returns_structured_503_when_storage_stats_fail(monkeypatch):
     from backend import main as backend_main
 
+    monkeypatch.setenv("LECTRA_REQUIRE_NATIVE_SEEKDB", "true")
     monkeypatch.setattr(
         "backend.dependencies.get_vector_store",
         lambda: FailingStatsVectorStore(),
@@ -332,16 +334,15 @@ def test_health_returns_structured_503_when_storage_stats_fail(monkeypatch):
     response = TestClient(backend_main.app).get("/health")
 
     assert response.status_code == 503
-    assert response.json() == {
-        "status": "unhealthy",
-        "version": get_settings().app_version,
-        "storage": {
-            "actual_vector_backend": "unavailable",
-            "native_available": False,
-            "embedding_configured": bool(
-                get_settings().api.models.embedding_model.model
-                and get_settings().api.models.embedding_model.api_key
-            ),
-            "error": "storage unavailable",
-        },
+    body = response.json()
+    assert body["status"] == "unhealthy"
+    assert body["version"] == get_settings().app_version
+    assert body["storage"] == {
+        "actual_vector_backend": "unavailable",
+        "native_available": False,
+        "embedding_configured": bool(
+            get_settings().api.models.embedding_model.model
+            and get_settings().api.models.embedding_model.api_key
+        ),
+        "error": "storage unavailable",
     }

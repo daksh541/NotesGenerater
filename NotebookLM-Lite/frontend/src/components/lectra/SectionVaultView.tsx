@@ -365,7 +365,7 @@ export const SectionVaultView: React.FC<SectionVaultViewProps> = ({
                     <button
                         type="button"
                         onClick={() => setShowShareModal(true)}
-                        className="inline-flex items-center space-x-2 rounded-lg bg-[#0B132B] hover:bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                        className="inline-flex items-center space-x-2 rounded-lg bg-[#0B132B] hover:bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition dark:bg-indigo-600 dark:hover:bg-indigo-500"
                     >
                         <Share2 size={14} />
                         <span>Share Notes to Vault</span>
@@ -706,7 +706,7 @@ export const SectionVaultView: React.FC<SectionVaultViewProps> = ({
 
             {/* Modal 1: 7-Dimensional Cross-Section Comparison Tool */}
             {showCompareModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
                     <div className="w-full max-w-5xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-h-[92vh] overflow-y-auto">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
                             <div>
@@ -983,7 +983,7 @@ export const SectionVaultView: React.FC<SectionVaultViewProps> = ({
 
             {/* Modal 2: Share Notes to Vault (with Scope, Permissions & Duplicate Detection) */}
             {showShareModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
                     <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 max-h-[90vh] overflow-y-auto">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
                             <div>
@@ -1255,7 +1255,7 @@ export const SectionVaultView: React.FC<SectionVaultViewProps> = ({
 
             {/* Modal 3: Report Inaccuracy Modal */}
             {reportingNoteId && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
                     <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
                             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">

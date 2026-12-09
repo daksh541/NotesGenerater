@@ -74,9 +74,10 @@ export const LectraHeader: React.FC<LectraHeaderProps> = ({
     const [showSearchDropdown, setShowSearchDropdown] = useState(false);
 
     const headerRef = useRef<HTMLElement>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
     const unreadCount = notifications.filter((n) => !n.read).length;
 
-    // Close dropdowns on outside click
+    // Close dropdowns on outside click + global Cmd/Ctrl+K search shortcut
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
@@ -86,8 +87,24 @@ export const LectraHeader: React.FC<LectraHeaderProps> = ({
                 setShowSearchDropdown(false);
             }
         };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                searchInputRef.current?.focus();
+                setShowSearchDropdown(true);
+            } else if (e.key === 'Escape') {
+                setShowSubjectMenu(false);
+                setShowNotifications(false);
+                setShowUserMenu(false);
+                setShowSearchDropdown(false);
+            }
+        };
         document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
     }, []);
 
     // Filter global search results
@@ -146,6 +163,7 @@ export const LectraHeader: React.FC<LectraHeaderProps> = ({
             <div className="relative flex-1 max-w-md mx-4">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
                 <input
+                    ref={searchInputRef}
                     type="text"
                     value={searchQuery}
                     onFocus={() => setShowSearchDropdown(true)}
@@ -254,7 +272,7 @@ export const LectraHeader: React.FC<LectraHeaderProps> = ({
                             setShowNotifications(false);
                             setShowUserMenu(false);
                         }}
-                        className="flex items-center space-x-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                        className="flex items-center space-x-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                     >
                         <BookOpen size={13} className="text-indigo-600 dark:text-indigo-400" />
                         <span className="max-w-[120px] truncate text-xs font-medium">

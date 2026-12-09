@@ -646,3 +646,164 @@ export interface SendChatMessageResponse {
     conversation: ChatConversation;
 }
 
+export type PlanTier = 'free' | 'student_plus' | 'institution';
+
+export interface MasterNoteVersion {
+    id: string;
+    lecture_id: string;
+    master_note_id: string;
+    version: number;
+    title: string;
+    summary: string;
+    user_markdown_override?: string;
+    sections: NoteSection[];
+    edited_by: string;
+    change_note: string;
+    created_at: string;
+}
+
+export interface SavedCollectionItem {
+    id: string;
+    user_id: string;
+    vault_note_id: string;
+    lecture_id: string;
+    title: string;
+    subject_code: string;
+    section: SectionId;
+    collection_name: string;
+    created_at: string;
+}
+
+export interface DepartmentModel {
+    id: string;
+    university_id: string;
+    name: string;
+    code: string;
+    head_name?: string;
+    created_at: string;
+}
+
+export interface EnrollmentRecord {
+    id: string;
+    user_id: string;
+    university_id: string;
+    course_id?: string;
+    subject_id: string;
+    semester: string;
+    section: SectionId;
+    status: string;
+    created_at: string;
+}
+
+export interface EnrichedEnrollment {
+    enrollment: EnrollmentRecord;
+    subject?: SubjectModel;
+    chapters: ChapterModel[];
+}
+
+export interface ModerationReport {
+    id: string;
+    vault_note_id: string;
+    lecture_id?: string;
+    target_title: string;
+    reporter_id?: string;
+    reporter_name: string;
+    reason: string;
+    status: 'open' | 'resolved' | 'dismissed' | 'removed';
+    moderator_id?: string;
+    moderator_notes?: string;
+    created_at: string;
+    resolved_at?: string;
+}
+
+export interface AuditLogEntry {
+    id: string;
+    actor_id: string;
+    actor_email: string;
+    actor_role: string;
+    action: string;
+    resource_type: string;
+    resource_id: string;
+    details: Record<string, any>;
+    ip_address?: string;
+    created_at: string;
+}
+
+export interface PlanQuotaConfig {
+    plan: PlanTier;
+    display_name: string;
+    price_monthly_usd: number;
+    price_monthly_inr: number;
+    monthly_note_generations: number;
+    monthly_uploads: number;
+    storage_limit_mb: number;
+    monthly_ai_tokens: number;
+    monthly_study_kits: number;
+    cross_section_comparison: boolean;
+    export_formats: string[];
+    institution_admin: boolean;
+}
+
+export interface SubscriptionRecord {
+    id: string;
+    user_id: string;
+    plan: PlanTier;
+    status: 'active' | 'trialing' | 'past_due' | 'canceled';
+    provider: 'stripe' | 'razorpay' | 'sandbox';
+    currency: string;
+    amount: number;
+    cancel_at_period_end: boolean;
+    current_period_start: string;
+    current_period_end?: string;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface BillingTransaction {
+    id: string;
+    user_id: string;
+    subscription_id: string;
+    provider: string;
+    provider_payment_id?: string;
+    plan: PlanTier;
+    amount: number;
+    currency: string;
+    status: 'succeeded' | 'pending' | 'failed' | 'refunded';
+    description: string;
+    failure_reason?: string;
+    created_at: string;
+}
+
+export interface UsageSummary {
+    user_id: string;
+    month_key: string;
+    plan: PlanTier;
+    note_generations_used: number;
+    note_generations_limit: number;
+    uploads_used: number;
+    uploads_limit: number;
+    storage_used_mb: number;
+    storage_limit_mb: number;
+    ai_tokens_used: number;
+    ai_tokens_limit: number;
+    study_kits_used: number;
+    study_kits_limit: number;
+}
+
+export interface PaymentProviderInfo {
+    id: string;
+    name: string;
+    currencies: string[];
+    mode: string;
+}
+
+export interface PublicPlatformStats {
+    universities_count: number;
+    subjects_count: number;
+    professors_count: number;
+    shared_notes_count: number;
+    sections_supported: number;
+    plans: PlanQuotaConfig[];
+}
+
+

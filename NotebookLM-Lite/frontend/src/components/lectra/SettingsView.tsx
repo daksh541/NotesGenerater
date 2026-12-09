@@ -15,6 +15,7 @@ import {
 import { SectionId, UserProfile } from '../../types/lectra';
 import { lectraApi } from '../../services/lectraApi';
 import { AuthModalMode } from './AuthModal';
+import { BillingAndPrivacyPanel } from './BillingAndPrivacyView';
 
 interface SettingsViewProps {
     userProfile: UserProfile;
@@ -23,6 +24,8 @@ interface SettingsViewProps {
     onToggleTheme: () => void;
     onOpenAuthModal?: (mode: AuthModalMode) => void;
     onLogout?: () => void;
+    onNotify?: (msg: string) => void;
+    onAccountDeleted?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -32,6 +35,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onToggleTheme,
     onOpenAuthModal,
     onLogout,
+    onNotify,
+    onAccountDeleted,
 }) => {
     const [fullName, setFullName] = useState(userProfile.full_name);
     const [university, setUniversity] = useState(userProfile.university);
@@ -64,7 +69,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 subject,
                 section,
                 bio,
-            });
+                notification_preferences: {
+                    in_app_vault_shares: notifyVaultShares,
+                    in_app_reviews: notifyPeerReviews,
+                },
+            } as any);
             onUpdateProfile(res.user);
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 2500);
@@ -369,13 +378,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <button
                         type="submit"
                         disabled={isSaving}
-                        className="inline-flex items-center space-x-2 rounded-lg bg-[#0B132B] hover:bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition disabled:opacity-50 dark:bg-indigo-600"
+                        className="inline-flex items-center space-x-2 rounded-lg bg-[#0D1C15] hover:bg-[#0D9467] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition disabled:opacity-50"
                     >
                         <Save size={14} />
                         <span>{isSaving ? 'Saving...' : 'Save Settings'}</span>
                     </button>
                 </div>
             </form>
+
+            {/* SaaS Subscription, Usage Quotas, GDPR Export & Permanent Account Deletion */}
+            <BillingAndPrivacyPanel
+                userProfile={userProfile}
+                onNotify={(msg) => onNotify?.(msg)}
+                onAccountDeleted={() => (onAccountDeleted ? onAccountDeleted() : onLogout?.())}
+            />
         </div>
     );
 };

@@ -28,21 +28,38 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
+from dotenv import load_dotenv
 
 from ..domain.lectra import StorageBucketType, utc_now
+
+# Load environment variables from .env
+load_dotenv()
+_env_path = Path(__file__).resolve().parents[2] / ".env"
+if _env_path.exists():
+    load_dotenv(_env_path)
 
 
 class SupabaseConfig:
     """Loads Supabase configuration from environment variables."""
 
+    _DEV_FALLBACK_JWT_SECRET = "lectra-dev-only-jwt-secret-change-in-production-32b"
+
     def __init__(self) -> None:
-        self.supabase_url: str = os.getenv("SUPABASE_URL", "").rstrip("/")
-        self.supabase_anon_key: str = os.getenv("SUPABASE_ANON_KEY", "")
-        self.supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
-        self.jwt_secret: str = os.getenv(
-            "SUPABASE_JWT_SECRET",
-            "lectra-supabase-jwt-secret-key-2026-production-grade-32b",
+        raw_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+        # Guard against misconfigured Postgres URIs placed in SUPABASE_URL
+        self.supabase_url: str = raw_url if raw_url.startswith(("http://", "https://")) else ""
+        self.supabase_anon_key: str = os.getenv("SUPABASE_ANON_KEY", "").strip()
+        self.supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        is_prod = (
+            os.getenv("LECTRA_ENV", "").lower() == "production"
+            or os.getenv("ENVIRONMENT", "").lower() == "production"
         )
+        env_secret = os.getenv("SUPABASE_JWT_SECRET", "").strip()
+        if is_prod and not env_secret:
+            raise RuntimeError(
+                "CRITICAL PRODUCTION ERROR: SUPABASE_JWT_SECRET must be explicitly configured in production."
+            )
+        self.jwt_secret: str = env_secret or self._DEV_FALLBACK_JWT_SECRET
         self.session_ttl_seconds: int = int(os.getenv("LECTRA_SESSION_TTL_SECONDS", "86400"))
         self.refresh_ttl_seconds: int = int(os.getenv("LECTRA_REFRESH_TTL_SECONDS", "604800"))
         self.reset_ttl_seconds: int = int(os.getenv("LECTRA_PASSWORD_RESET_TTL_SECONDS", "1800"))
@@ -53,7 +70,7 @@ class SupabaseConfig:
     @property
     def is_cloud_configured(self) -> bool:
         return bool(
-            self.supabase_url
+            self.supabase_url.startswith(("http://", "https://"))
             and self.supabase_anon_key
             and not self.supabase_url.startswith("https://your-project-ref")
         )
@@ -178,24 +195,92 @@ def create_jwt_token(
 
 
 def decode_jwt_token(token: str, secret: Optional[str] = None) -> Dict[str, Any]:
-    """Verifies HS256 signature and expiration of a JWT token."""
-    jwt_secret = secret or supabase_config.jwt_secret
-    parts = token.split(".")
+    """Verifies JWT token signature, claims, and expiration.
+
+    Supports:
+    1. Standard LECTRA HS256 tokens signed with local jwt_secret.
+    2. Supabase Auth HS256 tokens signed with SUPABASE_JWT_SECRET.
+    3. Live Supabase Auth access tokens verified via Supabase Auth /auth/v1/user.
+
+    Strictly prevents using Supabase publishable/anon key as identity.
+    """
+    if not token or not isinstance(token, str):
+        raise ValueError("Token is required")
+
+    clean_token = token.strip()
+    if clean_token.startswith("sb_publishable_") or (
+        supabase_config.supabase_anon_key and clean_token == supabase_config.supabase_anon_key
+    ):
+        raise ValueError("A Supabase publishable/anon key cannot be used as an authenticated user identity.")
+
+    parts = clean_token.split(".")
     if len(parts) != 3:
         raise ValueError("Invalid token format")
 
     header_b64, payload_b64, sig_b64 = parts
+    try:
+        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+    except Exception as err:
+        raise ValueError(f"Malformed token header: {err}")
+    alg = str(header.get("alg", ""))
+    if alg.lower() == "none" or alg not in ("HS256", "RS256", "ES256"):
+        raise ValueError(f"Unsupported or insecure JWT algorithm: {alg}")
+
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    expected_sig = hmac.new(jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
     actual_sig = _b64url_decode(sig_b64)
 
-    if not hmac.compare_digest(expected_sig, actual_sig):
+    # 1. Try local jwt_secret
+    jwt_secret = secret or supabase_config.jwt_secret
+    expected_sig = hmac.new(jwt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    is_valid_sig = hmac.compare_digest(expected_sig, actual_sig)
+
+    # 2. If signature mismatch, check if SUPABASE_JWT_SECRET matches
+    if not is_valid_sig and supabase_config.supabase_service_role_key:
+        alt_secret = os.getenv("SUPABASE_JWT_SECRET", "")
+        if alt_secret:
+            alt_expected = hmac.new(alt_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+            is_valid_sig = hmac.compare_digest(alt_expected, actual_sig)
+
+    try:
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except Exception as err:
+        raise ValueError(f"Malformed token payload: {err}")
+
+    # 3. If still not verified, but looks like a Supabase Auth token, verify against Supabase Auth API
+    if not is_valid_sig:
+        is_supabase_token = (
+            "supabase" in str(payload.get("iss", ""))
+            or payload.get("aud") == "authenticated"
+            or payload.get("role") == "authenticated"
+        )
+        if is_supabase_token and supabase_config.is_cloud_configured:
+            try:
+                with httpx.Client(timeout=4.0) as client:
+                    res = client.get(
+                        f"{supabase_config.supabase_url}/auth/v1/user",
+                        headers={
+                            "apikey": supabase_config.supabase_anon_key,
+                            "Authorization": f"Bearer {clean_token}",
+                        },
+                    )
+                    if res.status_code == 200:
+                        is_valid_sig = True
+                        user_info = res.json()
+                        payload["sub"] = user_info.get("id", payload.get("sub"))
+                        payload["email"] = user_info.get("email", payload.get("email"))
+            except Exception:
+                pass
+
+    if not is_valid_sig:
         raise ValueError("Invalid token signature")
 
-    payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
     now = int(time.time())
     if payload.get("exp", 0) < now:
         raise ValueError("Session token has expired")
+
+    # Enforce audience check
+    if payload.get("aud") and payload.get("aud") != "authenticated":
+        raise ValueError(f"Invalid token audience: {payload.get('aud')}")
 
     return payload
 
@@ -340,17 +425,33 @@ class SupabaseStorageManager:
         return self.delete_object(bucket=bucket, storage_path=storage_path, user_id=requesting_user_id)
 
     def delete_object(self, bucket: str, storage_path: str, user_id: str) -> bool:
-        """Deletes a file from storage after enforcing ownership RLS."""
+        """Deletes a file from local and cloud storage after enforcing ownership RLS."""
         self.validate_bucket(bucket)
         clean_path, target = self._resolve_secure_path(bucket, storage_path)
         first_folder = clean_path.split("/")[0] if "/" in clean_path else ""
         if first_folder != user_id:
             raise PermissionError("RLS Policy Violation: Users can only delete their own files.")
 
+        deleted = False
         if target.exists():
             target.unlink()
-            return True
-        return False
+            deleted = True
+
+        if self.config.is_cloud_configured and self.config.supabase_service_role_key:
+            try:
+                url = f"{self.config.supabase_url}/storage/v1/object/{bucket}/{clean_path}"
+                headers = {
+                    "Authorization": f"Bearer {self.config.supabase_service_role_key}",
+                    "apikey": self.config.supabase_service_role_key,
+                }
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.delete(url, headers=headers)
+                    if resp.status_code in (200, 204):
+                        deleted = True
+            except Exception:
+                pass
+
+        return deleted
 
     def create_signed_url(
         self,

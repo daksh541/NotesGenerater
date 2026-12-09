@@ -71,12 +71,14 @@ from ...domain.lectra import (
     utc_now,
 )
 from ..supabase_client import hash_password, realtime_broker
+from .base_repository import BaseLectraRepository
+from .sqlite_saas_mixin import SQLiteSaaSMixin
 
 
 _DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / "data" / "lectra.db"
 
 
-class LectraRepository:
+class LectraRepository(SQLiteSaaSMixin, BaseLectraRepository):
     def __init__(self, db_path: str | Path = _DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +89,7 @@ class LectraRepository:
         self._init_schema()
         self._seed_initial_data()
         self._seed_phase2_tables()
+        self._init_saas_schema()
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         cursor = self._conn.cursor()
@@ -2381,26 +2384,45 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
     # --- User, Auth Sessions & Token operations ---
     def _row_to_user(self, row: sqlite3.Row) -> UserProfile:
         keys = set(row.keys())
-        return UserProfile(
-            id=row["id"],
-            email=row["email"],
-            password_hash=row["password_hash"] if "password_hash" in keys and row["password_hash"] else "",
-            full_name=row["full_name"],
-            university_id=row["university_id"] if "university_id" in keys else None,
-            university=row["university"] if "university" in keys and row["university"] else "Stanford University",
-            course_id=row["course_id"] if "course_id" in keys else None,
-            course=row["course"] if "course" in keys and row["course"] else "B.S. Computer Science & AI",
-            subject_id=row["subject_id"] if "subject_id" in keys else None,
-            subject=row["subject"] if "subject" in keys else None,
-            semester=row["semester"] if "semester" in keys and row["semester"] else "Fall 2026",
-            section=SectionId(row["section"]) if row["section"] in [s.value for s in SectionId] else SectionId.A,
-            role=row["role"] if "role" in keys and row["role"] else "student",
-            avatar_url=row["avatar_url"] if "avatar_url" in keys else None,
-            bio=row["bio"] if "bio" in keys else None,
-            email_verified=bool(row["email_verified"]) if "email_verified" in keys and row["email_verified"] is not None else True,
-            onboarding_completed=bool(row["onboarding_completed"]) if "onboarding_completed" in keys and row["onboarding_completed"] is not None else True,
-            created_at=row["created_at"],
-        )
+        enrolled = []
+        if "enrolled_subject_ids_json" in keys and row["enrolled_subject_ids_json"]:
+            try:
+                enrolled = json.loads(row["enrolled_subject_ids_json"])
+            except Exception:
+                enrolled = []
+        notif_prefs = None
+        if "notification_preferences_json" in keys and row["notification_preferences_json"]:
+            try:
+                parsed = json.loads(row["notification_preferences_json"])
+                if isinstance(parsed, dict) and parsed:
+                    notif_prefs = parsed
+            except Exception:
+                notif_prefs = None
+        kwargs: Dict[str, Any] = {
+            "id": row["id"],
+            "email": row["email"],
+            "password_hash": row["password_hash"] if "password_hash" in keys and row["password_hash"] else "",
+            "full_name": row["full_name"],
+            "university_id": row["university_id"] if "university_id" in keys and row["university_id"] else "univ_stanford",
+            "university": row["university"] if "university" in keys and row["university"] else "Stanford University",
+            "course_id": row["course_id"] if "course_id" in keys else None,
+            "course": row["course"] if "course" in keys and row["course"] else "B.S. Computer Science & AI",
+            "subject_id": row["subject_id"] if "subject_id" in keys else None,
+            "subject": row["subject"] if "subject" in keys else None,
+            "semester": row["semester"] if "semester" in keys and row["semester"] else "Fall 2026",
+            "section": SectionId(row["section"]) if row["section"] in [s.value for s in SectionId] else SectionId.A,
+            "role": row["role"] if "role" in keys and row["role"] else "student",
+            "avatar_url": row["avatar_url"] if "avatar_url" in keys else None,
+            "bio": row["bio"] if "bio" in keys else None,
+            "email_verified": bool(row["email_verified"]) if "email_verified" in keys and row["email_verified"] is not None else True,
+            "onboarding_completed": bool(row["onboarding_completed"]) if "onboarding_completed" in keys and row["onboarding_completed"] is not None else True,
+            "plan_tier": row["plan_tier"] if "plan_tier" in keys and row["plan_tier"] else "free",
+            "enrolled_subject_ids": enrolled,
+            "created_at": row["created_at"],
+        }
+        if notif_prefs is not None:
+            kwargs["notification_preferences"] = notif_prefs
+        return UserProfile(**kwargs)
 
     def save_user(self, user: UserProfile) -> UserProfile:
         sec_val = user.section.value if hasattr(user.section, "value") else str(user.section)
@@ -2411,8 +2433,9 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
                 INSERT OR REPLACE INTO lectra_users 
                 (id, email, password_hash, full_name, university_id, university, course_id, course,
                  subject_id, subject, semester, section, role, avatar_url, bio,
-                 email_verified, onboarding_completed, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 email_verified, onboarding_completed, plan_tier, enrolled_subject_ids_json,
+                 notification_preferences_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     user.id,
@@ -2432,6 +2455,9 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
                     user.bio,
                     1 if user.email_verified else 0,
                     1 if user.onboarding_completed else 0,
+                    user.plan_tier,
+                    json.dumps(user.enrolled_subject_ids),
+                    json.dumps(user.notification_preferences),
                     user.created_at,
                 ),
             )
@@ -3164,7 +3190,11 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
                 "SELECT COUNT(*) FROM community_contributions WHERE (master_notes_id = ? OR master_notes_id = ?) AND visibility IN ('section', 'public')",
                 (note.id, note.lecture_id),
             )
-            is_shared = cursor.fetchone()[0] > 0 or note.visibility in (VisibilityType.SECTION, VisibilityType.PUBLIC)
+            is_shared = (
+                cursor.fetchone()[0] > 0
+                or note.visibility in (VisibilityType.SHARED, VisibilityType.SECTION, VisibilityType.PUBLIC)
+                or str(note.visibility) in ("shared", "section", "public")
+            )
             if not is_shared:
                 raise PermissionError("RLS Policy Violation: Private master notes are only accessible to their owner.")
         return note
@@ -3278,7 +3308,12 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
         return result
 
     # --- Study Kits, Flashcards & Quiz Questions ---
-    def save_study_kit(self, skit: StudyKit) -> StudyKit:
+    def save_study_kit(self, skit: StudyKit, requesting_user_id: Optional[str] = None) -> StudyKit:
+        cursor = self._conn.cursor()
+        cursor.execute("SELECT user_id FROM lectra_study_kits WHERE id = ? OR lecture_id = ?", (skit.id, skit.lecture_id))
+        row = cursor.fetchone()
+        if row and requesting_user_id and row["user_id"] and row["user_id"] not in (requesting_user_id, "usr_lectra_default"):
+            raise PermissionError("RLS Policy Violation: Users cannot modify another student's study kit.")
         mn_id = skit.master_notes_id or skit.lecture_id
         with self._conn:
             self._conn.execute(
@@ -3443,13 +3478,17 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
         skit.progress = self.get_student_kit_progress(skit.id, skit.user_id)
         return skit
 
-    def get_study_kit(self, lecture_id: str) -> Optional[StudyKit]:
+    def get_study_kit(self, lecture_id: str, requesting_user_id: Optional[str] = None) -> Optional[StudyKit]:
         cursor = self._conn.cursor()
         cursor.execute("SELECT * FROM lectra_study_kits WHERE lecture_id = ? OR id = ?", (lecture_id, lecture_id))
         r = cursor.fetchone()
         if not r:
             return None
-        return self._row_to_study_kit(r)
+        kit = self._row_to_study_kit(r)
+        if requesting_user_id and kit.user_id not in (requesting_user_id, "usr_lectra_default"):
+            if getattr(kit, "visibility", VisibilityType.PRIVATE) == VisibilityType.PRIVATE:
+                raise PermissionError("RLS Policy Violation: Users cannot access another student's private study kit.")
+        return kit
 
     def list_study_kits(
         self,
@@ -5429,5 +5468,9 @@ Standard deviation is $\\sqrt{d_k}$. Dividing by $\\sqrt{d_k}$ yields unit varia
             suggested_questions=suggs,
             created_at=now,
         )
+
+
+SQLiteLectraRepository = LectraRepository
+
 
 

@@ -37,7 +37,8 @@ import {
     WorkspaceStatus,
 } from '../types/lectra';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '') : '') + '/api/lectra';
+const _rawBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const API_BASE = _rawBase.endsWith('/api/lectra') ? _rawBase : `${_rawBase}/api/lectra`;
 const SESSION_STORAGE_KEY = 'lectra_auth_session_v2';
 
 export interface StoredSession {
@@ -52,6 +53,7 @@ let sessionExpiredListener: SessionExpiredCallback | null = null;
 
 const http = axios.create({
     baseURL: API_BASE,
+    withCredentials: true,
 });
 
 http.interceptors.request.use((config) => {
@@ -847,6 +849,191 @@ export const lectraApi = {
             selected_source_ids: selectedSourceIds,
             lecture_id: lectureId,
         });
+        return res.data;
+    },
+
+    // Master Note Version History & Binary PDF Export
+    async listNoteVersions(lectureId: string): Promise<{ lecture_id: string; current_version: number; versions: any[] }> {
+        const res = await http.get(`/notes/${lectureId}/versions`);
+        return res.data;
+    },
+
+    async restoreNoteVersion(lectureId: string, versionId: string): Promise<{ message: string; note: MasterNoteContent }> {
+        const res = await http.post(`/notes/${lectureId}/versions/${versionId}/restore`);
+        return res.data;
+    },
+
+    getBinaryPdfUrl(lectureId: string): string {
+        return `${API_BASE}/export/pdf-binary/${lectureId}`;
+    },
+
+    // Saved Collections (Vault Bookmarks)
+    async listSavedCollections(): Promise<{ items: any[]; count: number }> {
+        const res = await http.get('/collections');
+        return res.data;
+    },
+
+    async saveToCollection(data: {
+        vault_note_id: string;
+        lecture_id: string;
+        title: string;
+        subject_code: string;
+        section: SectionId;
+        collection_name?: string;
+    }): Promise<{ item: any }> {
+        const res = await http.post('/collections', data);
+        return res.data;
+    },
+
+    async removeFromCollection(vaultNoteId: string): Promise<{ deleted: boolean }> {
+        const res = await http.delete(`/collections/${vaultNoteId}`);
+        return res.data;
+    },
+
+    // My Courses & Enrollments
+    async listEnrollments(): Promise<{ enrollments: any[]; available_subjects: SubjectModel[] }> {
+        const res = await http.get('/enrollments');
+        return res.data;
+    },
+
+    async enrollInSubject(data: {
+        subject_id: string;
+        course_id?: string;
+        university_id?: string;
+        semester?: string;
+        section?: SectionId;
+    }): Promise<{ enrollment: any }> {
+        const res = await http.post('/enrollments', data);
+        return res.data;
+    },
+
+    async dropEnrollment(subjectId: string): Promise<{ deleted: boolean }> {
+        const res = await http.delete(`/enrollments/${subjectId}`);
+        return res.data;
+    },
+
+    // Single Notification Read, GDPR Export & Account Deletion
+    async markSingleNotificationRead(notificationId: string): Promise<{ updated: boolean }> {
+        const res = await http.post(`/notifications/${notificationId}/read`);
+        return res.data;
+    },
+
+    async exportAccountData(): Promise<Record<string, any>> {
+        const res = await http.get('/auth/export-data');
+        return res.data;
+    },
+
+    async deleteAccount(confirmEmail: string): Promise<{ deleted: boolean; message: string }> {
+        const res = await http.delete('/auth/account', { data: { confirm_email: confirmEmail } });
+        return res.data;
+    },
+
+    // SaaS Subscriptions, Quotas & Billing
+    async getBillingPlans(): Promise<{ plans: any[]; providers: any[] }> {
+        const res = await http.get('/billing/plans');
+        return res.data;
+    },
+
+    async getMySubscription(): Promise<{ subscription: any; plan_config: any; usage: any; providers: any[] }> {
+        const res = await http.get('/billing/subscription');
+        return res.data;
+    },
+
+    async checkoutSubscription(data: {
+        plan: 'free' | 'student_plus' | 'institution';
+        provider?: 'stripe' | 'razorpay' | 'sandbox';
+        currency?: 'USD' | 'INR';
+        simulate_failure?: boolean;
+    }): Promise<{ message: string; subscription: any; transaction: any; usage: any }> {
+        const res = await http.post('/billing/checkout', data);
+        return res.data;
+    },
+
+    async cancelSubscription(immediate: boolean = false): Promise<{ message: string; subscription: any }> {
+        const res = await http.post(`/billing/cancel?immediate=${immediate}`);
+        return res.data;
+    },
+
+    async getBillingHistory(): Promise<{ transactions: any[]; count: number }> {
+        const res = await http.get('/billing/history');
+        return res.data;
+    },
+
+    // Institutional Administration & Moderation
+    async getAdminOverview(): Promise<{ stats: Record<string, number>; plan_breakdown: Record<string, number>; role_breakdown: Record<string, number> }> {
+        const res = await http.get('/admin/overview');
+        return res.data;
+    },
+
+    async adminListDepartments(universityId?: string): Promise<{ departments: any[] }> {
+        const res = await http.get('/admin/departments', { params: universityId ? { university_id: universityId } : undefined });
+        return res.data;
+    },
+
+    async adminCreateUniversity(data: { name: string; domain?: string; location?: string }): Promise<{ university: any }> {
+        const res = await http.post('/admin/universities', data);
+        return res.data;
+    },
+
+    async adminCreateDepartment(data: { university_id: string; name: string; code: string; head_name?: string }): Promise<{ department: any }> {
+        const res = await http.post('/admin/departments', data);
+        return res.data;
+    },
+
+    async adminCreateCourse(data: { university_id: string; course_name: string; course_code: string; department?: string }): Promise<{ course: any }> {
+        const res = await http.post('/admin/courses', data);
+        return res.data;
+    },
+
+    async adminCreateChapter(data: { subject_id: string; chapter_name: string; chapter_number: number }): Promise<{ chapter: any }> {
+        const res = await http.post('/admin/chapters', data);
+        return res.data;
+    },
+
+    async adminListUsers(): Promise<{ users: UserProfile[] }> {
+        const res = await http.get('/admin/users');
+        return res.data;
+    },
+
+    async adminUpdateUserRole(userId: string, role: string): Promise<{ message: string; user: UserProfile }> {
+        const res = await http.put(`/admin/users/${userId}/role`, { role });
+        return res.data;
+    },
+
+    async adminListModeration(statusFilter?: string): Promise<{ reports: any[] }> {
+        const res = await http.get('/admin/moderation', { params: statusFilter ? { status: statusFilter } : undefined });
+        return res.data;
+    },
+
+    async adminResolveModeration(reportId: string, status: 'resolved' | 'dismissed' | 'removed', moderatorNotes?: string): Promise<{ report: any }> {
+        const res = await http.post(`/admin/moderation/${reportId}/resolve`, { status, moderator_notes: moderatorNotes });
+        return res.data;
+    },
+
+    async adminListAuditLogs(): Promise<{ logs: any[] }> {
+        const res = await http.get('/admin/audit-logs');
+        return res.data;
+    },
+
+    async adminListInquiries(): Promise<{ inquiries: any[] }> {
+        const res = await http.get('/admin/inquiries');
+        return res.data;
+    },
+
+    // Public Website Endpoints
+    async getPublicStats(): Promise<any> {
+        const res = await http.get('/public/stats');
+        return res.data;
+    },
+
+    async submitContactInquiry(data: {
+        name: string;
+        email: string;
+        organization?: string;
+        inquiry_type: 'general' | 'institution' | 'support' | 'privacy' | 'copyright';
+        message: string;
+    }): Promise<{ message: string; inquiry_id: string; created_at: string }> {
+        const res = await http.post('/public/contact', data);
         return res.data;
     },
 };

@@ -108,7 +108,7 @@ class ChapterModel(BaseModel):
 class UserProfile(BaseModel):
     id: str = Field(default_factory=lambda: f"usr_{uuid4().hex[:10]}")
     email: str
-    password_hash: str = Field(default="")
+    password_hash: str = Field(default="", exclude=True)
     full_name: str
     university_id: str = "univ_stanford"
     course_id: Optional[str] = "crs_cs_ai"
@@ -118,11 +118,23 @@ class UserProfile(BaseModel):
     semester: str = "Semester 5 (Fall 2026)"
     subject: Optional[str] = "Distributed Systems & Cloud Computing"
     section: SectionId = SectionId.A
-    role: str = "student"  # student | educator | admin
+    role: str = "student"  # student | professor | course_admin | university_admin | platform_admin | educator | admin
     avatar_url: Optional[str] = None
     bio: Optional[str] = None
     email_verified: bool = False
     onboarding_completed: bool = True
+    plan_tier: str = "free"  # free | student_plus | institution
+    enrolled_subject_ids: List[str] = Field(default_factory=list)
+    notification_preferences: Dict[str, bool] = Field(
+        default_factory=lambda: {
+            "in_app_uploads": True,
+            "in_app_notes": True,
+            "in_app_vault_shares": True,
+            "in_app_reviews": True,
+            "email_digest": True,
+            "email_security": True,
+        }
+    )
     created_at: str = Field(default_factory=utc_now)
     updated_at: str = Field(default_factory=utc_now)
 
@@ -415,6 +427,7 @@ class NoteSection(BaseModel):
     professor_emphasis: Optional[str] = None
     is_exam_critical: bool = False
     source_attribution: Optional[str] = None
+    origin_type: str = "ai_generated"  # official_reference | professor_classroom | student_contributed | ai_generated
 
 
 class BoardRegionDetection(BaseModel):
@@ -936,4 +949,183 @@ class SendChatMessageRequest(BaseModel):
     message: str
     selected_source_ids: Optional[List[str]] = None
     lecture_id: Optional[str] = None
+
+
+# -----------------------------------------------------------------------------
+# Production SaaS Domain Models: Versioning, Collections, RBAC, Admin, Billing
+# -----------------------------------------------------------------------------
+class UserRole(str, Enum):
+    STUDENT = "student"
+    PROFESSOR = "professor"
+    COURSE_ADMIN = "course_admin"
+    UNIVERSITY_ADMIN = "university_admin"
+    PLATFORM_ADMIN = "platform_admin"
+
+
+class PlanTier(str, Enum):
+    FREE = "free"
+    STUDENT_PLUS = "student_plus"
+    INSTITUTION = "institution"
+
+
+class MasterNoteVersion(BaseModel):
+    id: str = Field(default_factory=lambda: f"mnv_{uuid4().hex[:10]}")
+    lecture_id: str
+    master_note_id: str
+    version: int
+    title: str
+    summary: str = ""
+    user_markdown_override: Optional[str] = None
+    sections: List[NoteSection] = Field(default_factory=list)
+    edited_by: str
+    change_note: str = "Manual update"
+    created_at: str = Field(default_factory=utc_now)
+
+
+class SavedCollectionItem(BaseModel):
+    id: str = Field(default_factory=lambda: f"col_{uuid4().hex[:10]}")
+    user_id: str
+    vault_note_id: str
+    lecture_id: str
+    title: str
+    subject_code: str = ""
+    section: SectionId = SectionId.A
+    collection_name: str = "Saved Notes"
+    created_at: str = Field(default_factory=utc_now)
+
+
+class DepartmentModel(BaseModel):
+    id: str = Field(default_factory=lambda: f"dept_{uuid4().hex[:10]}")
+    university_id: str
+    name: str
+    code: str
+    head_name: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now)
+
+
+class EnrollmentModel(BaseModel):
+    id: str = Field(default_factory=lambda: f"enr_{uuid4().hex[:10]}")
+    user_id: str
+    university_id: str = "univ_stanford"
+    course_id: Optional[str] = None
+    subject_id: str
+    semester: str = "Fall 2026"
+    section: SectionId = SectionId.A
+    status: str = "active"  # active | dropped | completed
+    created_at: str = Field(default_factory=utc_now)
+
+
+class ModerationReport(BaseModel):
+    id: str = Field(default_factory=lambda: f"mod_{uuid4().hex[:10]}")
+    vault_note_id: str
+    lecture_id: Optional[str] = None
+    target_title: str = ""
+    reporter_id: Optional[str] = None
+    reporter_name: str = "Student Peer"
+    reason: str
+    status: str = "open"  # open | resolved | dismissed | removed
+    moderator_id: Optional[str] = None
+    moderator_notes: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now)
+    resolved_at: Optional[str] = None
+
+
+class AuditLogEntry(BaseModel):
+    id: str = Field(default_factory=lambda: f"aud_{uuid4().hex[:10]}")
+    actor_id: str
+    actor_email: str = ""
+    actor_role: str = "student"
+    action: str
+    resource_type: str
+    resource_id: str = ""
+    details: Dict[str, Any] = Field(default_factory=dict)
+    ip_address: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now)
+
+
+class PlanQuotaConfig(BaseModel):
+    plan: PlanTier
+    display_name: str
+    price_monthly_usd: float
+    price_monthly_inr: int
+    monthly_note_generations: int
+    monthly_uploads: int
+    storage_limit_mb: int
+    monthly_ai_tokens: int
+    monthly_study_kits: int
+    cross_section_comparison: bool = True
+    export_formats: List[str] = Field(default_factory=lambda: ["markdown"])
+    institution_admin: bool = False
+
+
+class SubscriptionRecord(BaseModel):
+    id: str = Field(default_factory=lambda: f"sub_{uuid4().hex[:10]}")
+    user_id: str
+    plan: PlanTier = PlanTier.FREE
+    status: str = "active"  # active | trialing | past_due | canceled
+    provider: str = "sandbox"  # stripe | razorpay | sandbox
+    provider_customer_id: Optional[str] = None
+    provider_subscription_id: Optional[str] = None
+    currency: str = "USD"
+    amount: float = 0.0
+    cancel_at_period_end: bool = False
+    current_period_start: str = Field(default_factory=utc_now)
+    current_period_end: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now)
+    updated_at: str = Field(default_factory=utc_now)
+
+
+class BillingTransaction(BaseModel):
+    id: str = Field(default_factory=lambda: f"txn_{uuid4().hex[:10]}")
+    user_id: str
+    subscription_id: str
+    provider: str = "sandbox"
+    provider_payment_id: Optional[str] = None
+    plan: PlanTier = PlanTier.FREE
+    amount: float = 0.0
+    currency: str = "USD"
+    status: str = "succeeded"  # succeeded | pending | failed | refunded
+    description: str = ""
+    failure_reason: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now)
+
+
+class UsageEvent(BaseModel):
+    id: str = Field(default_factory=lambda: f"usg_{uuid4().hex[:10]}")
+    user_id: str
+    event_type: str  # note_generation | upload | study_kit | ai_tokens
+    quantity: int = 1
+    storage_bytes: int = 0
+    ai_tokens: int = 0
+    month_key: str = ""  # YYYY-MM
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str = Field(default_factory=utc_now)
+
+
+class UsageSummary(BaseModel):
+    user_id: str
+    month_key: str
+    plan: PlanTier
+    note_generations_used: int = 0
+    note_generations_limit: int = 10
+    uploads_used: int = 0
+    uploads_limit: int = 25
+    storage_used_mb: float = 0.0
+    storage_limit_mb: int = 250
+    ai_tokens_used: int = 0
+    ai_tokens_limit: int = 100000
+    study_kits_used: int = 0
+    study_kits_limit: int = 10
+
+
+class ContactInquiry(BaseModel):
+    id: str = Field(default_factory=lambda: f"inq_{uuid4().hex[:10]}")
+    name: str
+    email: str
+    organization: Optional[str] = None
+    inquiry_type: str = "general"  # general | institution | support | privacy | copyright
+    message: str
+    status: str = "received"
+    created_at: str = Field(default_factory=utc_now)
+
 

@@ -123,16 +123,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     };
 
     const handleDemoStudentSignIn = async () => {
-        setLoading(true);
-        setError(null);
-        try {
-            const res = await lectraApi.login('alex.rivera@stanford.edu', 'LectraPass2026!');
-            onAuthSuccess(res.user, 'Signed in as Alex Rivera (Section A).');
-        } catch (err: any) {
-            setError(err?.response?.data?.detail || 'Could not sign in with default student account.');
-        } finally {
-            setLoading(false);
-        }
+        setMode('signup');
+        setError('Create a free student account or sign in with your university credentials.');
     };
 
     const handleSignUp = async (e: React.FormEvent) => {
@@ -262,7 +254,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     return (
         <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-labelledby="lectra-auth-title"
@@ -743,7 +735,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                                             onClick={() => setSection(sec)}
                                             className={`py-2 rounded-lg text-xs font-bold border transition-all ${
                                                 section === sec
-                                                    ? 'bg-[#0B132B] text-white border-[#0B132B] shadow-xs'
+                                                    ? 'bg-[#0B132B] text-white border-[#0B132B] shadow-sm'
                                                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                                             }`}
                                         >

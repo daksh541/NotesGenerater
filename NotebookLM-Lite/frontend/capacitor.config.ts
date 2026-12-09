@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.stellegent.app',
-  appName: 'Stellegent',
+  appId: 'edu.lectra.app',
+  appName: 'LECTRA',
   webDir: 'dist',
   server: {
     androidScheme: 'https'

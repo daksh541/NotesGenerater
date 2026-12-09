@@ -30,6 +30,76 @@ import { NotificationsView } from './components/lectra/NotificationsView';
 import { AuthView } from './components/lectra/AuthView';
 import { AuthModal, AuthModalMode } from './components/lectra/AuthModal';
 import { NotebookChatView } from './components/lectra/NotebookChatView';
+import { MyCoursesView } from './components/lectra/MyCoursesView';
+import { AdminPortalView } from './components/lectra/AdminPortalView';
+import { PublicLayout, PublicRoutePath } from './components/public/PublicLayout';
+import {
+    PublicFeaturesPage,
+    PublicHomePage,
+    PublicHowItWorksPage,
+    PublicPricingPage,
+} from './components/public/PublicHomeAndProductPages';
+import {
+    PublicAboutPage,
+    PublicContactPage,
+    PublicFAQPage,
+    PublicHelpCenterPage,
+    PublicLegalPage,
+} from './components/public/PublicInfoAndLegalPages';
+
+const PUBLIC_PATHS = new Set<string>([
+    '/',
+    '/how-it-works',
+    '/features',
+    '/pricing',
+    '/about',
+    '/contact',
+    '/faq',
+    '/help',
+    '/privacy',
+    '/terms',
+    '/cookies',
+    '/copyright',
+    '/account-deletion',
+]);
+
+const TAB_TO_PATH: Record<LectraTab, string> = {
+    dashboard: '/app/dashboard',
+    courses: '/app/courses',
+    studio: '/app/studio',
+    'notes-viewer': '/app/notes',
+    vault: '/app/vault',
+    'study-kits': '/app/study-kits',
+    chat: '/app/chat',
+    professors: '/app/professors',
+    community: '/app/community',
+    notifications: '/app/notifications',
+    profile: '/app/profile',
+    settings: '/app/settings',
+    admin: '/app/admin',
+    auth: '/login',
+};
+
+function pathToTab(pathname: string): LectraTab {
+    const clean = pathname.replace(/\/+$/, '') || '/';
+    const map: Record<string, LectraTab> = {
+        '/app': 'dashboard',
+        '/app/dashboard': 'dashboard',
+        '/app/courses': 'courses',
+        '/app/studio': 'studio',
+        '/app/notes': 'notes-viewer',
+        '/app/vault': 'vault',
+        '/app/study-kits': 'study-kits',
+        '/app/chat': 'chat',
+        '/app/professors': 'professors',
+        '/app/community': 'community',
+        '/app/notifications': 'notifications',
+        '/app/profile': 'profile',
+        '/app/settings': 'settings',
+        '/app/admin': 'admin',
+    };
+    return map[clean] || 'dashboard';
+}
 
 export type Language = 'en' | 'zh';
 export const LanguageContext = createContext<{ lang: Language; setLang: (l: Language) => void }>({
@@ -504,89 +574,101 @@ const FALLBACK_KITS: StudyKit[] = [
 
 export default function App() {
     const [lang, setLang] = useState<Language>('en');
-    const [theme, setTheme] = useState<'light' | 'dark'>('light');
+    const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+        try {
+            return localStorage.getItem('lectra_theme') === 'dark' ? 'dark' : 'light';
+        } catch {
+            return 'light';
+        }
+    });
+    const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
+    const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(lectraApi.getStoredSession()));
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-    const [activeTab, setActiveTab] = useState<LectraTab>('dashboard');
+    const [activeTab, setActiveTab] = useState<LectraTab>(() => pathToTab(window.location.pathname || '/'));
     const [searchQuery, setSearchQuery] = useState('');
     const [studioProfessorPreset, setStudioProfessorPreset] = useState<string | undefined>(
         undefined
     );
 
-    // Global Academic State
-    const [userProfile, setUserProfile] = useState<UserProfile>({
-        id: 'usr_lectra_default',
-        email: 'alex.rivera@stanford.edu',
-        full_name: 'Alex Rivera',
-        university: 'Stanford University',
-        course: 'B.S. Computer Science & AI',
-        section: 'A',
-        role: 'student',
-        avatar_url:
-            'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-        bio: 'Junior year CS student specializing in Distributed Systems and Machine Intelligence. Section A academic representative.',
-        created_at: new Date().toISOString(),
-    });
+    const navigateTo = useCallback((nextPath: string) => {
+        const clean = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
+        if (window.location.pathname !== clean) {
+            window.history.pushState({}, '', clean);
+        }
+        setPathname(clean);
+        if (clean.startsWith('/app')) {
+            setActiveTab(pathToTab(clean));
+        }
+    }, []);
 
-    const [currentSection, setCurrentSection] = useState<SectionId>('A');
-    const [subjects, setSubjects] = useState<SubjectModel[]>(FALLBACK_SUBJECTS);
-    const [currentSubject, setCurrentSubject] = useState<SubjectModel | null>(FALLBACK_SUBJECTS[0]);
-    const [professors, setProfessors] = useState<ProfessorProfile[]>(FALLBACK_PROFESSORS);
-    const [metrics, setMetrics] = useState<DashboardMetrics>({
-        total_master_notes: 2,
-        uploaded_sources: 18,
-        available_study_kits: 2,
-        community_contributions: 9,
-        total_upvotes: 185,
-    });
-    const [recentNotes, setRecentNotes] = useState<MasterNoteContent[]>(FALLBACK_NOTES);
-    const [studyKits, setStudyKits] = useState<StudyKit[]>(FALLBACK_KITS);
-    const [vaultNotes, setVaultNotes] = useState<SectionVaultNote[]>([]);
-    const [notifications, setNotifications] = useState<NotificationItem[]>([
-        {
-            id: 'notif_1',
-            user_id: 'usr_lectra_default',
-            title: 'Section A Master Note Verified',
-            message:
-                'Your Raft Consensus Master Note passed syllabus grounding and received 12 new peer upvotes.',
-            type: 'vault',
-            read: false,
-            created_at: new Date().toISOString(),
+    const navigateTab = useCallback(
+        (tab: LectraTab) => {
+            setActiveTab(tab);
+            const targetPath = TAB_TO_PATH[tab] || '/app/dashboard';
+            if (window.location.pathname !== targetPath) {
+                window.history.pushState({}, '', targetPath);
+            }
+            setPathname(targetPath);
         },
-        {
-            id: 'notif_2',
-            user_id: 'usr_lectra_default',
-            title: 'Section C Comparison Available',
-            message:
-                'New whiteboard notes for CS-244 Chapter 4 were uploaded in Section C by Dr. Thorne’s TA.',
-            type: 'studio',
-            read: false,
-            created_at: new Date().toISOString(),
-        },
-    ]);
-
-    const [activeMasterNote, setActiveMasterNote] = useState<MasterNoteContent | null>(
-        FALLBACK_NOTES[0]
+        []
     );
-    const [activeDiagrams, setActiveDiagrams] = useState<SmartDiagram[]>([
-        {
-            id: 'diag_raft_01',
-            lecture_id: 'lec_raft_consensus_01',
-            diagram_type: 'state_machine',
-            title: 'Raft Server States & Transition Invariants',
-            description: 'State machine showing Follower, Candidate, and Leader transitions.',
-            mermaid_code: `stateDiagram-v2
-    [*] --> Follower
-    Follower --> Candidate : Election Timeout (150-300ms)
-    Candidate --> Leader : Votes from Majority Quorum (N/2 + 1)
-    Candidate --> Follower : Discovers Higher Term
-    Leader --> Follower : Discovers Server with Higher Term`,
-            uncertain_elements: [],
-            is_valid_syntax: true,
+
+    useEffect(() => {
+        const onPopState = () => {
+            const p = window.location.pathname || '/';
+            setPathname(p);
+            if (p.startsWith('/app')) {
+                setActiveTab(pathToTab(p));
+            }
+        };
+        window.addEventListener('popstate', onPopState);
+        return () => window.removeEventListener('popstate', onPopState);
+    }, []);
+
+    useEffect(() => {
+        try {
+            localStorage.setItem('lectra_theme', theme);
+        } catch {
+            // ignore
+        }
+    }, [theme]);
+
+    // Global Academic State (initialized from stored session or empty real defaults — no fake numbers)
+    const [userProfile, setUserProfile] = useState<UserProfile>(() => {
+        const stored = lectraApi.getStoredSession();
+        if (stored?.user) return stored.user;
+        return {
+            id: '',
+            email: '',
+            full_name: '',
+            university: '',
+            course: '',
+            section: 'A',
+            role: 'student',
             created_at: new Date().toISOString(),
-        },
-    ]);
-    const [activeStudyKit, setActiveStudyKit] = useState<StudyKit | null>(FALLBACK_KITS[0]);
+        };
+    });
+
+    const [currentSection, setCurrentSection] = useState<SectionId>(userProfile.section || 'A');
+    const [subjects, setSubjects] = useState<SubjectModel[]>([]);
+    const [currentSubject, setCurrentSubject] = useState<SubjectModel | null>(null);
+    const [professors, setProfessors] = useState<ProfessorProfile[]>([]);
+    const [metrics, setMetrics] = useState<DashboardMetrics>({
+        total_master_notes: 0,
+        uploaded_sources: 0,
+        available_study_kits: 0,
+        community_contributions: 0,
+        total_upvotes: 0,
+    });
+    const [recentNotes, setRecentNotes] = useState<MasterNoteContent[]>([]);
+    const [studyKits, setStudyKits] = useState<StudyKit[]>([]);
+    const [vaultNotes, setVaultNotes] = useState<SectionVaultNote[]>([]);
+    const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+
+    const [activeMasterNote, setActiveMasterNote] = useState<MasterNoteContent | null>(null);
+    const [activeDiagrams, setActiveDiagrams] = useState<SmartDiagram[]>([]);
+    const [activeStudyKit, setActiveStudyKit] = useState<StudyKit | null>(null);
     const [workspaces, setWorkspaces] = useState<WorkspaceModel[]>([]);
     const [uploadHistory, setUploadHistory] = useState<UploadedSourceItem[]>([]);
     const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
@@ -658,14 +740,16 @@ export default function App() {
 
     useEffect(() => {
         lectraApi.onSessionExpired(() => {
+            setIsAuthenticated(false);
             showNotification(
                 'Your session has expired. Please sign in again to access protected workspaces.',
                 'error'
             );
             setAuthModalMode('login');
             setAuthModalOpen(true);
+            navigateTo('/');
         });
-    }, [showNotification]);
+    }, [showNotification, navigateTo]);
 
     useEffect(() => {
         const initSessionAndData = async () => {
@@ -676,12 +760,17 @@ export default function App() {
                     if (sessionRes?.authenticated && sessionRes.user) {
                         setUserProfile(sessionRes.user);
                         setCurrentSection(sessionRes.user.section);
+                        setIsAuthenticated(true);
+                        await refreshDashboardData();
+                        return;
                     }
                 } catch {
-                    // Session token expired or invalid
+                    lectraApi.clearSession();
+                    setIsAuthenticated(false);
                 }
+            } else {
+                setIsAuthenticated(false);
             }
-            await refreshDashboardData();
         };
         initSessionAndData();
     }, [refreshDashboardData]);
@@ -767,15 +856,30 @@ export default function App() {
         }
     };
 
-    const handleMarkSingleNotificationRead = (id: string) => {
+    const handleMarkSingleNotificationRead = async (id: string) => {
         setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+        try {
+            await lectraApi.markSingleNotificationRead(id);
+        } catch {
+            // ignored offline
+        }
     };
 
     const handleLogout = async () => {
-        await lectraApi.logout();
+        try {
+            await lectraApi.logout();
+        } catch {
+            lectraApi.clearSession();
+        }
+        setIsAuthenticated(false);
+        setRecentNotes([]);
+        setStudyKits([]);
+        setWorkspaces([]);
+        setUploadHistory([]);
+        setNotifications([]);
+        setActiveMasterNote(null);
         showNotification('Signed out of your LECTRA session.', 'info');
-        setAuthModalMode('login');
-        setAuthModalOpen(true);
+        navigateTo('/');
     };
 
     const recentWorkspaces: RecentWorkspaceItem[] =
@@ -804,10 +908,79 @@ export default function App() {
     const effectiveRecentNotes =
         displayedRecentNotes.length > 0 ? displayedRecentNotes : recentNotes;
 
+    // Render Public Marketing Website when on public routes OR when unauthenticated
+    const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+    const isPublicRoute = PUBLIC_PATHS.has(cleanPath);
+    const shouldRenderPublicSite = isPublicRoute || !isAuthenticated;
+
+    const handleAuthComplete = (u: UserProfile) => {
+        setUserProfile(u);
+        setCurrentSection(u.section);
+        setIsAuthenticated(true);
+        setAuthModalOpen(false);
+        showNotification(`Authenticated as ${u.full_name} (Section ${u.section})`, 'success');
+        navigateTab('dashboard');
+        refreshDashboardData();
+    };
+
+    if (shouldRenderPublicSite) {
+        const publicRoute: PublicRoutePath = PUBLIC_PATHS.has(cleanPath)
+            ? (cleanPath as PublicRoutePath)
+            : '/';
+
+        const openAuth = (mode: 'login' | 'signup') => {
+            setAuthModalMode(mode);
+            setAuthModalOpen(true);
+        };
+
+        return (
+            <LanguageContext.Provider value={{ lang, setLang }}>
+                {toast && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className="fixed bottom-5 right-5 z-50 rounded-xl border border-[#0D9467]/30 bg-[#0D1C15] px-4 py-3 text-xs font-semibold text-white shadow-xl"
+                    >
+                        {toast.message}
+                    </div>
+                )}
+
+                <AuthModal
+                    isOpen={authModalOpen}
+                    initialMode={authModalMode}
+                    currentUser={isAuthenticated ? userProfile : null}
+                    onClose={() => setAuthModalOpen(false)}
+                    onAuthSuccess={handleAuthComplete}
+                />
+
+                <PublicLayout
+                    currentPath={publicRoute}
+                    isAuthenticated={isAuthenticated}
+                    onNavigate={navigateTo}
+                    onOpenAuth={openAuth}
+                >
+                    {publicRoute === '/' && <PublicHomePage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/how-it-works' && <PublicHowItWorksPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/features' && <PublicFeaturesPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/pricing' && <PublicPricingPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/about' && <PublicAboutPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/contact' && <PublicContactPage />}
+                    {publicRoute === '/faq' && <PublicFAQPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/help' && <PublicHelpCenterPage onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/privacy' && <PublicLegalPage kind="privacy" isAuthenticated={isAuthenticated} onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/terms' && <PublicLegalPage kind="terms" isAuthenticated={isAuthenticated} onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/cookies' && <PublicLegalPage kind="cookies" isAuthenticated={isAuthenticated} onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/copyright' && <PublicLegalPage kind="copyright" isAuthenticated={isAuthenticated} onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                    {publicRoute === '/account-deletion' && <PublicLegalPage kind="account-deletion" isAuthenticated={isAuthenticated} onNavigate={navigateTo} onOpenAuth={openAuth} />}
+                </PublicLayout>
+            </LanguageContext.Provider>
+        );
+    }
+
     return (
         <LanguageContext.Provider value={{ lang, setLang }}>
             <div className={theme === 'dark' ? 'dark' : ''}>
-                <div className="min-h-screen flex bg-[#F8FAFC] text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans">
+                <div className="min-h-screen flex bg-[#F7F5F0] text-[#0D1C15] dark:bg-slate-950 dark:text-slate-100 font-sans">
                     {/* Top-Layer Toast Container (popover="manual") */}
                     {toast && (
                         <div
@@ -852,14 +1025,14 @@ export default function App() {
                             if (t === 'notes-viewer' && !activeMasterNote && recentNotes.length > 0) {
                                 setActiveMasterNote(recentNotes[0]);
                             }
-                            setActiveTab(t);
+                            navigateTab(t);
                         }}
                         currentSection={currentSection}
                         subjects={subjects}
                         currentSubject={currentSubject}
                         onSelectSubject={(s) => {
                             setCurrentSubject(s);
-                            setActiveTab('dashboard');
+                            navigateTab('dashboard');
                         }}
                         recentNotes={recentNotes}
                         onSelectNote={(lecId) => handleSelectNoteFromVault(lecId)}
@@ -868,6 +1041,8 @@ export default function App() {
                         mobileOpen={mobileSidebarOpen}
                         onCloseMobile={() => setMobileSidebarOpen(false)}
                         unreadNotificationsCount={notifications.filter((n) => !n.read).length}
+                        userRole={userProfile.role}
+                        onOpenPublicSite={() => navigateTo('/')}
                     />
 
                     {/* Main Content Area */}
@@ -1158,6 +1333,28 @@ export default function App() {
                                 />
                             )}
 
+                            {activeTab === 'courses' && (
+                                <MyCoursesView
+                                    userProfile={userProfile}
+                                    subjects={subjects}
+                                    masterNotes={recentNotes}
+                                    onOpenStudioForSubject={() => navigateTab('studio')}
+                                    onOpenNote={(note) => {
+                                        setActiveMasterNote(note);
+                                        navigateTab('notes-viewer');
+                                    }}
+                                    onOpenVaultForSubject={() => navigateTab('vault')}
+                                    onNotify={(msg) => showNotification(msg, 'info')}
+                                />
+                            )}
+
+                            {activeTab === 'admin' && (
+                                <AdminPortalView
+                                    userProfile={userProfile}
+                                    onNotify={(msg) => showNotification(msg, 'info')}
+                                />
+                            )}
+
                             {activeTab === 'settings' && (
                                 <SettingsView
                                     userProfile={userProfile}
@@ -1178,6 +1375,8 @@ export default function App() {
                                         setAuthModalOpen(true);
                                     }}
                                     onLogout={handleLogout}
+                                    onNotify={(msg) => showNotification(msg, 'info')}
+                                    onAccountDeleted={handleLogout}
                                 />
                             )}
 

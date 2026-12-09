@@ -1,0 +1,52 @@
+name: LECTRA CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: NotebookLM-Lite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+      - name: Verify repository parity & run pytest
+        env:
+          LECTRA_RATE_LIMIT_ENABLED: "false"
+        run: |
+          python -c "from backend.infrastructure.repositories import LectraRepository, PostgresLectraRepository; assert not LectraRepository.__abstractmethods__; assert not PostgresLectraRepository.__abstractmethods__"
+          pytest -q
+
+  frontend-tests-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: NotebookLM-Lite/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: NotebookLM-Lite/frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Run TypeScript check, Vitest & Vite production build
+        run: |
+          npm run typecheck
+          npm run test -- --run
+          npm run build
+      - name: Install Playwright Chromium & run LECTRA E2E
+        run: |
+          npx playwright install chromium
+          npx playwright test e2e/lectra-saas-journey.spec.ts --reporter=list

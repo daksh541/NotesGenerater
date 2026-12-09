@@ -306,7 +306,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
         <div className="flex h-[calc(100vh-64px)] w-full overflow-hidden bg-[#F8FAFD] dark:bg-[#131314] text-slate-800 dark:text-slate-200">
             {/* Citation Detail Popover Modal */}
             {activeCitationPopover && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs p-4">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-sm p-4">
                     <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 animate-fade-in space-y-3">
                         <div className="flex items-center justify-between border-b border-slate-100 pb-2 dark:border-slate-800">
                             <div className="flex items-center space-x-2">
@@ -331,7 +331,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                 {activeCitationPopover.source_type} • {activeCitationPopover.page_or_region}
                             </div>
                         </div>
-                        <blockquote className="rounded-xl bg-slate-50 p-3 text-xs italic text-slate-700 border-l-3 border-indigo-600 dark:bg-slate-800/60 dark:text-slate-300">
+                        <blockquote className="rounded-xl bg-slate-50 p-3 text-xs italic text-slate-700 border-l-4 border-indigo-600 dark:bg-slate-800/60 dark:text-slate-300">
                             &ldquo;{activeCitationPopover.quote}&rdquo;
                         </blockquote>
                         <div className="flex justify-end pt-1">
@@ -556,7 +556,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                         <button
                             type="button"
                             onClick={handleCreateNewChat}
-                            className="hidden sm:inline-flex items-center space-x-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 shadow-2xs"
+                            className="hidden sm:inline-flex items-center space-x-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 shadow-sm"
                         >
                             <Plus size={13} />
                             <span>New Chat</span>
@@ -602,7 +602,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                         key={idx}
                                         type="button"
                                         onClick={() => handleSendMessage(prompt)}
-                                        className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700 hover:border-indigo-400 hover:shadow-xs transition dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                                        className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700 hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
                                     >
                                         <div className="font-semibold">{prompt}</div>
                                     </button>
@@ -622,8 +622,8 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                 <div
                                     className={`max-w-2xl rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed transition ${
                                         isUser
-                                            ? 'bg-indigo-600 text-white rounded-br-none shadow-xs'
-                                            : 'bg-white text-slate-800 border border-slate-200/80 shadow-2xs dark:bg-[#1E1F20] dark:border-slate-800 dark:text-slate-100 rounded-bl-none'
+                                            ? 'bg-indigo-600 text-white rounded-br-none shadow-sm'
+                                            : 'bg-white text-slate-800 border border-slate-200/80 shadow-sm dark:bg-[#1E1F20] dark:border-slate-800 dark:text-slate-100 rounded-bl-none'
                                     }`}
                                 >
                                     <div className="whitespace-pre-line">{msg.content}</div>
@@ -680,7 +680,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                                 key={qIdx}
                                                 type="button"
                                                 onClick={() => handleSendMessage(q)}
-                                                className="inline-flex items-center space-x-1 rounded-full border border-slate-200 bg-white/80 hover:bg-white hover:border-indigo-300 px-3 py-1 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 transition shadow-2xs"
+                                                className="inline-flex items-center space-x-1 rounded-full border border-slate-200 bg-white/80 hover:bg-white hover:border-indigo-300 px-3 py-1 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 transition shadow-sm"
                                             >
                                                 <Lightbulb size={11} className="text-amber-500" />
                                                 <span>{q}</span>
@@ -732,7 +732,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                 type="button"
                                 onClick={() => handleSendMessage()}
                                 disabled={!inputQuery.trim() || isSending}
-                                className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-600 text-white shadow-xs hover:bg-indigo-500 disabled:opacity-40 transition"
+                                className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-600 text-white shadow-sm hover:bg-indigo-500 disabled:opacity-40 transition"
                             >
                                 <ArrowUp size={16} />
                             </button>
@@ -776,7 +776,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                             <span className="font-bold text-slate-900 dark:text-white">
                                 Audio Overview
                             </span>
-                            <span className="rounded bg-indigo-50 px-1.5 py-0.2 text-[9px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                            <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                                 3:01 Deep Dive
                             </span>
                         </div>
@@ -785,7 +785,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                         </p>
 
                         {/* Interactive Audio Player Preview */}
-                        <div className="flex items-center space-x-3 rounded-full bg-white dark:bg-slate-800 p-2 border border-slate-200/70 dark:border-slate-700 shadow-2xs">
+                        <div className="flex items-center space-x-3 rounded-full bg-white dark:bg-slate-800 p-2 border border-slate-200/70 dark:border-slate-700 shadow-sm">
                             <button
                                 type="button"
                                 onClick={() => setIsPlayingAudio(!isPlayingAudio)}
@@ -825,7 +825,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                             <button
                                 type="button"
                                 onClick={onOpenStudio}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <BookOpen size={14} className="text-indigo-600 dark:text-indigo-400" />
@@ -844,7 +844,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                     if (onNotify) onNotify('Generating lecture slide deck outline from active sources...', 'info');
                                     setInputQuery('Create a clean lecture slide deck outline with talking points for each slide based on the active sources.');
                                 }}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Presentation size={14} className="text-pink-600 dark:text-pink-400" />
@@ -863,7 +863,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                     if (onNotify) onNotify('Drafting video lecture walkthrough script from sources...', 'info');
                                     setInputQuery('Generate a 5-minute video walkthrough script and scene breakdown explaining the key concepts in these sources.');
                                 }}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Video size={14} className="text-purple-600 dark:text-purple-400" />
@@ -882,7 +882,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                     if (onNotify) onNotify('Creating hierarchical concept mind map...', 'info');
                                     setInputQuery('Generate a structured Mermaid mind map diagram visualizing all relationships and core concepts in these materials.');
                                 }}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Network size={14} className="text-teal-600 dark:text-teal-400" />
@@ -898,7 +898,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                             <button
                                 type="button"
                                 onClick={() => onOpenStudyKit(activeMasterNote?.lecture_id)}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Sparkles size={14} className="text-amber-500" />
@@ -914,7 +914,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                             <button
                                 type="button"
                                 onClick={() => onOpenStudyKit(activeMasterNote?.lecture_id)}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <HelpCircle size={14} className="text-emerald-500" />
@@ -933,7 +933,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                                     if (onNotify) onNotify('Generating summary data comparison table...', 'info');
                                     setInputQuery('Extract all key definitions, formulas, variables, and units from these sources into a markdown comparison table.');
                                 }}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Table size={14} className="text-blue-500" />
@@ -949,7 +949,7 @@ export const NotebookChatView: React.FC<NotebookChatViewProps> = ({
                             <button
                                 type="button"
                                 onClick={onOpenVault}
-                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-2xs transition dark:border-slate-800 dark:bg-slate-900"
+                                className="rounded-xl border border-slate-200/90 bg-white p-2.5 text-left hover:border-indigo-400 hover:shadow-sm transition dark:border-slate-800 dark:bg-slate-900"
                             >
                                 <div className="flex items-center justify-between mb-1">
                                     <Layers size={14} className="text-indigo-500" />

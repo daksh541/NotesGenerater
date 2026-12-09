@@ -28,8 +28,16 @@ import {
     ExternalLink,
     Check,
 } from 'lucide-react';
-import { MasterNoteContent, SmartDiagram } from '../../types/lectra';
+import { MasterNoteContent, MasterNoteVersion, SmartDiagram } from '../../types/lectra';
 import { lectraApi } from '../../services/lectraApi';
+
+function sanitizeSvgMarkup(raw: string): string {
+    return raw
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+        .replace(/javascript\s*:/gi, '');
+}
 
 interface MasterNotesViewProps {
     note: MasterNoteContent;
@@ -72,29 +80,47 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
     const [isRightPanelOpen, setIsRightPanelOpen] = useState(true);
     const [rightPanelTab, setRightPanelTab] = useState<'ask_ai' | 'sources'>('ask_ai');
 
-    // Export Dropdown State
+    // Export Dropdown & Version History State
     const [showExportMenu, setShowExportMenu] = useState(false);
+    const [showHistoryPanel, setShowHistoryPanel] = useState(false);
+    const [versions, setVersions] = useState<MasterNoteVersion[]>([]);
+    const [loadingVersions, setLoadingVersions] = useState(false);
 
     // Active TOC anchor
     const [activeSectionId, setActiveSectionId] = useState<string>('sec-overview');
 
-    // Grounded Q&A Assistant state
+    // Grounded Q&A Assistant state (no fabricated initial entries)
     const [qaQuery, setQaQuery] = useState('');
     const [qaLoading, setQaLoading] = useState(false);
     const [qaHistory, setQaHistory] = useState<
         { q: string; a: string; citation: string; confidence?: number }[]
-    >([
-        {
-            q: 'What did the professor emphasize most for the upcoming exam?',
-            a:
-                note.sections[0]?.professor_emphasis ||
-                `Professor ${note.professor} emphasized verifying safety invariants and quorum intersection before substituting numerical bounds.`,
-            citation: `${note.citations[0]?.source_name || 'Classroom Whiteboard'} (${
-                note.citations[0]?.page_or_region || 'Center Board'
-            })`,
-            confidence: note.ocr_confidence || 0.94,
-        },
-    ]);
+    >([]);
+
+    const handleOpenVersionHistory = async () => {
+        const next = !showHistoryPanel;
+        setShowHistoryPanel(next);
+        if (next) {
+            setLoadingVersions(true);
+            try {
+                const res = await lectraApi.listNoteVersions(note.lecture_id);
+                setVersions(res.versions || []);
+            } catch {
+                setVersions([]);
+            } finally {
+                setLoadingVersions(false);
+            }
+        }
+    };
+
+    const handleRestoreVersion = async (versionId: string) => {
+        try {
+            const res = await lectraApi.restoreNoteVersion(note.lecture_id, versionId);
+            onNoteUpdated(res.note);
+            setShowHistoryPanel(false);
+        } catch {
+            // handled by toast/state
+        }
+    };
 
     const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -222,7 +248,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
     return (
         <div className="space-y-5 max-w-7xl mx-auto pb-16 animate-fade-in">
             {/* Top Minimal Academic Document Header */}
-            <div className="rounded-xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold mb-1.5">
@@ -294,7 +320,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                 onClick={() => setActiveMode('structured')}
                                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                                     activeMode === 'structured'
-                                        ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
                                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                                 }`}
                             >
@@ -305,7 +331,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                 onClick={() => setActiveMode('markdown')}
                                 className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                                     activeMode === 'markdown'
-                                        ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
                                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                                 }`}
                             >
@@ -343,7 +369,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             <button
                                 type="button"
                                 onClick={() => setShowExportMenu(!showExportMenu)}
-                                className="inline-flex items-center space-x-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 shadow-2xs transition"
+                                className="inline-flex items-center space-x-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 shadow-sm transition"
                             >
                                 <Download size={13} />
                                 <span>Export</span>
@@ -351,7 +377,16 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             </button>
 
                             {showExportMenu && (
-                                <div className="absolute right-0 mt-2 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900 z-50">
+                                <div className="absolute right-0 mt-2 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900 z-50">
+                                    <a
+                                        href={lectraApi.getBinaryPdfUrl(note.lecture_id)}
+                                        download
+                                        onClick={() => setShowExportMenu(false)}
+                                        className="flex w-full items-center space-x-2 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+                                    >
+                                        <FileText size={13} className="text-[#0D9467]" />
+                                        <span>Download PDF File (.pdf)</span>
+                                    </a>
                                     <a
                                         href={lectraApi.getExportUrl('pdf', note.lecture_id)}
                                         target="_blank"
@@ -360,7 +395,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                         className="flex w-full items-center space-x-2 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
                                     >
                                         <FileText size={13} className="text-indigo-600" />
-                                        <span>Download PDF</span>
+                                        <span>Print-Friendly PDF View</span>
                                     </a>
                                     <a
                                         href={lectraApi.getExportUrl('docx', note.lecture_id)}
@@ -384,11 +419,21 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             )}
                         </div>
 
+                        {/* Version History Button */}
+                        <button
+                            type="button"
+                            onClick={handleOpenVersionHistory}
+                            className="inline-flex items-center space-x-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 transition"
+                        >
+                            <RefreshCw size={13} />
+                            <span>History (v{note.version || 1})</span>
+                        </button>
+
                         {/* Quick Jump to Study Kit */}
                         <button
                             type="button"
                             onClick={() => onOpenStudyKit(note.lecture_id)}
-                            className="inline-flex items-center space-x-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shadow-2xs transition"
+                            className="inline-flex items-center space-x-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 shadow-sm transition"
                         >
                             <Sparkles size={13} />
                             <span>Study Kit</span>
@@ -397,11 +442,48 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                 </div>
             </div>
 
+            {/* Version History Drawer */}
+            {showHistoryPanel && (
+                <div className="rounded-xl border border-[#0D9467]/25 bg-white dark:bg-slate-900 p-4 space-y-3 shadow-sm">
+                    <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#0D9467]">
+                            Version History (Current: v{note.version || 1})
+                        </h3>
+                        <button type="button" onClick={() => setShowHistoryPanel(false)} className="text-xs font-semibold text-slate-500 hover:text-slate-800">
+                            Close
+                        </button>
+                    </div>
+                    {loadingVersions ? (
+                        <p className="text-xs text-slate-500">Loading revision snapshots...</p>
+                    ) : versions.length === 0 ? (
+                        <p className="text-xs text-slate-500">No earlier revisions stored yet. Edits automatically snapshot previous versions.</p>
+                    ) : (
+                        <div className="space-y-2 max-h-56 overflow-y-auto">
+                            {versions.map((v) => (
+                                <div key={v.id} className="flex items-center justify-between gap-3 rounded-lg bg-[#F7F5F0] dark:bg-slate-800 px-3 py-2 text-xs">
+                                    <div>
+                                        <span className="font-bold text-[#0D1C15] dark:text-white">v{v.version} — {v.title}</span>
+                                        <span className="block text-[11px] text-slate-500">{v.change_note} · {v.created_at}</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleRestoreVersion(v.id)}
+                                        className="px-3 py-1 rounded-lg bg-[#0D1C15] hover:bg-[#0D9467] text-white text-[11px] font-bold shrink-0"
+                                    >
+                                        Restore
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* Document Reading Workspace Layout */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* 1. Compact Left Table of Contents Outline (~3 cols) */}
                 <div className="hidden lg:block lg:col-span-3 sticky top-20">
-                    <div className="rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+                    <div className="rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                         <div className="flex items-center space-x-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2.5 px-1">
                             <List size={13} />
                             <span>Table of Contents</span>
@@ -435,7 +517,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             {/* Chapter Overview & Learning Objectives */}
                             <div
                                 id="sec-overview"
-                                className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-4"
+                                className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4"
                             >
                                 <div>
                                     <h2 className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider mb-1.5">
@@ -471,7 +553,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                 {note.sections.map((sec, idx) => (
                                     <div
                                         key={idx}
-                                        className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
+                                        className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3"
                                     >
                                         <div className="flex items-start justify-between gap-3">
                                             <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -503,7 +585,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                         </div>
 
                                         {sec.professor_emphasis && (
-                                            <div className="rounded-lg bg-indigo-50/70 p-3 text-xs text-indigo-950 border-l-3 border-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-200">
+                                            <div className="rounded-lg bg-indigo-50/70 p-3 text-xs text-indigo-950 border-l-4 border-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-200">
                                                 <div className="font-semibold text-[11px] mb-0.5">
                                                     Prof. {note.professor}'s Emphasis:
                                                 </div>
@@ -518,7 +600,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             {note.key_definitions.length > 0 && (
                                 <div
                                     id="sec-definitions"
-                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
+                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3"
                                 >
                                     <h3 className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
                                         Definitions
@@ -545,7 +627,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             {note.important_formulas.length > 0 && (
                                 <div
                                     id="sec-formulas"
-                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
+                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3"
                                 >
                                     <h3 className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
                                         Key Formulas & Theorems
@@ -572,7 +654,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             {note.tables && note.tables.length > 0 && (
                                 <div
                                     id="sec-tables"
-                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
+                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3"
                                 >
                                     <h3 className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
                                         Synthesized Tables
@@ -620,7 +702,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                             {diagrams.length > 0 && (
                                 <div
                                     id="sec-diagrams"
-                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
+                                    className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3"
                                 >
                                     <h3 className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
                                         Reconstructed Smart Diagrams
@@ -640,7 +722,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                                 {diag.svg_code ? (
                                                     <div
                                                         className="w-full overflow-x-auto rounded-lg bg-white p-2 border border-slate-100 dark:border-slate-800"
-                                                        dangerouslySetInnerHTML={{ __html: diag.svg_code }}
+                                                        dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(diag.svg_code) }}
                                                     />
                                                 ) : (
                                                     <pre className="p-3 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs overflow-x-auto">
@@ -657,7 +739,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
 
                     {/* Markdown Editor Mode with Auto-Save */}
                     {activeMode === 'markdown' && (
-                        <div className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-4">
+                        <div className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4">
                             <div className="flex items-center justify-between">
                                 <span className="text-xs font-semibold text-slate-500">
                                     Markdown Editor
@@ -701,7 +783,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                 {/* 3. Collapsible Right Side Panel (Ask AI & Citations) (~3 cols) */}
                 {isRightPanelOpen && (
                     <div className="lg:col-span-3 sticky top-20 space-y-3">
-                        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3">
+                        <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3">
                             {/* Panel Tab Switcher */}
                             <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-800">
                                 <button
@@ -709,7 +791,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                     onClick={() => setRightPanelTab('ask_ai')}
                                     className={`flex-1 rounded-md py-1 text-[11px] font-semibold transition ${
                                         rightPanelTab === 'ask_ai'
-                                            ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-300'
+                                            ? 'bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-300'
                                             : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
                                     }`}
                                 >
@@ -720,7 +802,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                     onClick={() => setRightPanelTab('sources')}
                                     className={`flex-1 rounded-md py-1 text-[11px] font-semibold transition ${
                                         rightPanelTab === 'sources'
-                                            ? 'bg-white text-indigo-700 shadow-2xs dark:bg-slate-700 dark:text-indigo-300'
+                                            ? 'bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-300'
                                             : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
                                     }`}
                                 >
@@ -791,7 +873,7 @@ export const MasterNotesView: React.FC<MasterNotesViewProps> = ({
                                                 <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                                                     {cit.source_name}
                                                 </span>
-                                                <span className="text-[9px] rounded bg-indigo-50 px-1 py-0.2 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
+                                                <span className="text-[9px] rounded bg-indigo-50 px-1 py-0.5 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                                                     {cit.section_tag || 'Official'}
                                                 </span>
                                             </div>

@@ -132,7 +132,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                                             {n.title}
                                         </h3>
                                         {!n.read && (
-                                            <span className="rounded-full bg-indigo-600 px-2 py-0.2 text-[9px] font-bold text-white">
+                                            <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[9px] font-bold text-white">
                                                 NEW
                                             </span>
                                         )}

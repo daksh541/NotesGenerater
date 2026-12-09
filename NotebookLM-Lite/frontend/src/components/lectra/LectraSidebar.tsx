@@ -20,6 +20,7 @@ import { MasterNoteContent, SectionId, SubjectModel } from '../../types/lectra';
 
 export type LectraTab =
     | 'dashboard'
+    | 'courses'
     | 'chat'
     | 'studio'
     | 'vault'
@@ -30,6 +31,7 @@ export type LectraTab =
     | 'profile'
     | 'notifications'
     | 'notes-viewer'
+    | 'admin'
     | 'auth';
 
 export interface RecentWorkspaceItem {
@@ -58,6 +60,8 @@ interface LectraSidebarProps {
     mobileOpen?: boolean;
     onCloseMobile?: () => void;
     unreadNotificationsCount?: number;
+    userRole?: string;
+    onOpenPublicSite?: () => void;
 }
 
 export const LectraSidebar: React.FC<LectraSidebarProps> = ({
@@ -74,6 +78,8 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
     mobileOpen = false,
     onCloseMobile,
     unreadNotificationsCount = 0,
+    userRole = 'student',
+    onOpenPublicSite,
 }) => {
     const [isMobileViewport, setIsMobileViewport] = useState(false);
     const [isRecentNotesOpen, setIsRecentNotesOpen] = useState(true);
@@ -89,15 +95,17 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
-    // Primary navigation items requested:
-    // Home, Notebook Chat, My Notes, AI Notes Studio, Section Vault, Study Kits
+    const isAdminOrFaculty = ['platform_admin', 'university_admin', 'course_admin', 'professor', 'educator', 'admin'].includes(userRole);
+
     const primaryNav = [
-        { id: 'dashboard' as LectraTab, label: 'Home', icon: Home },
-        { id: 'chat' as LectraTab, label: 'Notebook Chat', icon: Sparkles, badge: 'AI' },
-        { id: 'notes-viewer' as LectraTab, label: 'My Notes', icon: FileText },
+        { id: 'dashboard' as LectraTab, label: 'Dashboard', icon: Home },
+        { id: 'courses' as LectraTab, label: 'My Courses', icon: GraduationCap },
         { id: 'studio' as LectraTab, label: 'AI Notes Studio', icon: Layers },
+        { id: 'notes-viewer' as LectraTab, label: 'Master Notes', icon: FileText },
         { id: 'vault' as LectraTab, label: 'Section Vault', icon: Shield, badge: 'A–I' },
-        { id: 'study-kits' as LectraTab, label: 'Study Kits', icon: BookOpen },
+        { id: 'study-kits' as LectraTab, label: 'Study Studio', icon: BookOpen },
+        { id: 'chat' as LectraTab, label: 'Notebook Chat', icon: Sparkles, badge: 'AI' },
+        ...(isAdminOrFaculty ? [{ id: 'admin' as LectraTab, label: 'Admin Portal', icon: Shield, badge: 'RBAC' }] : []),
     ];
 
     // Secondary navigation items under "More":
@@ -138,7 +146,7 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
                     onClick={() => handleNavClick('dashboard')}
                     className="flex items-center space-x-3 overflow-hidden text-left focus:outline-none group"
                 >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs transition group-hover:bg-indigo-500">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm transition group-hover:bg-indigo-500">
                         <Layers size={18} />
                     </div>
                     {(!collapsed || isMobileViewport) && (
@@ -191,7 +199,7 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
                                 onClick={() => handleNavClick(item.id)}
                                 className={`group flex w-full items-center rounded-lg px-2.5 py-2 text-xs font-medium transition-all duration-150 ${
                                     isActive
-                                        ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-600 dark:text-white shadow-xs'
+                                        ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-600 dark:text-white shadow-sm'
                                         : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
                                 }`}
                                 title={collapsed && !isMobileViewport ? item.label : undefined}
@@ -296,7 +304,7 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
                                             onClick={() => handleNavClick(item.id)}
                                             className={`group flex w-full items-center rounded-lg px-2.5 py-2 text-xs font-medium transition-all duration-150 ${
                                                 isActive
-                                                    ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-600 dark:text-white shadow-xs'
+                                                    ? 'bg-indigo-50 text-indigo-700 font-semibold dark:bg-indigo-600 dark:text-white shadow-sm'
                                                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
                                             }`}
                                         >
@@ -311,7 +319,7 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
                                             <div className="ml-2.5 flex flex-1 items-center justify-between overflow-hidden">
                                                 <span className="truncate">{item.label}</span>
                                                 {item.badge && (
-                                                    <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 text-[9px] font-bold text-white">
+                                                    <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
                                                         {item.badge}
                                                     </span>
                                                 )}
@@ -374,7 +382,7 @@ export const LectraSidebar: React.FC<LectraSidebarProps> = ({
         return (
             <div className="fixed inset-0 z-50 flex lg:hidden">
                 <div
-                    className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"
+                    className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity"
                     onClick={onCloseMobile}
                 />
                 <div className="relative z-10 flex">{sidebarContent}</div>

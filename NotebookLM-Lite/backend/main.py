@@ -6,9 +6,12 @@ FastAPI application with modular architecture supporting:
 - RAG-based Q&A with vector search
 - Controllable podcast generation with structured output
 """
+import logging
 import os
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -28,6 +31,9 @@ from .api.routes.stellegent_subjects import router as stellegent_subjects_router
 from .api.routes.stellegent_lectures import router as stellegent_lectures_router
 from .api.routes.stellegent_study import router as stellegent_study_router
 from .api.routes.lectra_api import router as lectra_router
+from .api.routes.lectra_saas_api import router as lectra_saas_router
+
+logger = logging.getLogger("lectra.api")
 
 
 @asynccontextmanager
@@ -77,6 +83,7 @@ else:
     ]
 
 allow_creds = allowed_origins != ["*"]
+cors_regex = os.getenv("CORS_ORIGIN_REGEX", "").strip() or None
 
 app.add_middleware(
     CORSMiddleware,
@@ -84,11 +91,61 @@ app.add_middleware(
     allow_credentials=allow_creds,
     allow_methods=["*"],
     allow_headers=["*"],
-    allow_origin_regex=os.getenv("CORS_ORIGIN_REGEX", r"https://.*\.vercel\.app"),
+    allow_origin_regex=cors_regex,
 )
+
+# Sliding-window rate limiter & security headers middleware
+_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
+_SENSITIVE_PATHS = (
+    "/api/lectra/auth/login",
+    "/api/lectra/auth/signup",
+    "/api/lectra/auth/register",
+    "/api/lectra/auth/forgot-password",
+    "/api/lectra/auth/reset-password",
+    "/api/lectra/public/contact",
+)
+
+
+@app.middleware("http")
+async def lectra_security_and_rate_limit_middleware(request: Request, call_next):
+    rate_limit_enabled = os.getenv("LECTRA_RATE_LIMIT_ENABLED", "true").lower() == "true"
+    if rate_limit_enabled and request.url.path in _SENSITIVE_PATHS:
+        max_req = int(os.getenv("LECTRA_AUTH_RATE_LIMIT_PER_MIN", "60"))
+        client_ip = request.client.host if request.client else "unknown"
+        bucket_key = f"{client_ip}:{request.url.path}"
+        now = time.time()
+        q = _rate_buckets[bucket_key]
+        while q and now - q[0] > 60.0:
+            q.popleft()
+        if len(q) >= max_req:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait a minute before trying again."},
+                headers={"Retry-After": "60"},
+            )
+        q.append(now)
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("Unhandled server exception on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "An internal server error occurred. Please try again later."},
+        )
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    if os.getenv("LECTRA_ENV", "").lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
 
 # 注册路由
 app.include_router(lectra_router, prefix="/api")
+app.include_router(lectra_saas_router, prefix="/api")
 app.include_router(stellegent_auth_router, prefix="/api")
 app.include_router(stellegent_subjects_router, prefix="/api")
 app.include_router(stellegent_lectures_router, prefix="/api")
@@ -107,48 +164,170 @@ os.makedirs(settings.upload_dir, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=settings.upload_dir), name="uploads")
 
 
-# 健康检查
-@app.get("/health")
-async def health_check():
+def _check_lectra_database_health() -> dict:
+    """Checks the critical LECTRA relational database dependency (PostgreSQL or SQLite)."""
+    from .api.routes.lectra_api import get_repo
+
+    try:
+        repo = get_repo()
+        cls_name = type(repo).__name__
+        if hasattr(repo, "_cursor") and callable(getattr(repo, "_cursor")):
+            # PostgreSQL pooled repository
+            if not getattr(repo, "_pool", None):
+                return {
+                    "status": "unhealthy",
+                    "required": True,
+                    "engine": "postgresql",
+                    "error": "PostgreSQL connection pool is not initialized",
+                }
+            with repo._cursor(commit=False) as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+            return {"status": "healthy", "required": True, "engine": "postgresql"}
+
+        conn = getattr(repo, "_conn", None)
+        if conn is None:
+            return {
+                "status": "unhealthy",
+                "required": True,
+                "engine": cls_name,
+                "error": "Database connection is not initialized",
+            }
+        conn.execute("SELECT 1").fetchone()
+        return {"status": "healthy", "required": True, "engine": "sqlite"}
+    except Exception as exc:
+        return {
+            "status": "unhealthy",
+            "required": True,
+            "engine": os.getenv("LECTRA_DB_ENGINE", "sqlite"),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+async def _build_readiness_report() -> tuple[int, dict]:
+    """Evaluates critical vs optional dependencies for /health and /health/ready."""
     from .dependencies import get_vector_store
+    from .infrastructure.supabase_client import storage_manager, supabase_config
 
     current_settings = get_settings()
     embedding_profile = current_settings.api.models.embedding_model
     embedding_configured = bool(embedding_profile.model and embedding_profile.api_key)
+
+    # 1. Critical dependency: LECTRA relational database
+    db_check = _check_lectra_database_health()
+
+    # 2. Critical dependency: Local/cloud storage root availability
+    try:
+        storage_root = storage_manager.storage_root
+        storage_ok = storage_root.exists() and storage_root.is_dir()
+        storage_check = {
+            "status": "healthy" if storage_ok else "unhealthy",
+            "required": True,
+            "cloud_configured": supabase_config.is_cloud_configured,
+        }
+    except Exception as exc:
+        storage_check = {
+            "status": "unhealthy",
+            "required": True,
+            "cloud_configured": False,
+            "error": type(exc).__name__,
+        }
+
+    # 3. Optional dependency: Legacy NotebookLM-Lite SeekDB vector search
+    vector_error: str | None = None
     try:
         vector_store = get_vector_store()
         stats = await vector_store.get_stats()
         storage = stats.get("storage", {})
-        native_available = storage.get("native_available", False)
+        native_available = bool(storage.get("native_available", False))
+        actual_vector_backend = storage.get("vector_backend", stats.get("backend", "unknown"))
     except Exception as exc:
-        return JSONResponse(
-            status_code=503,
-            content={
-                "status": "unhealthy",
-                "version": current_settings.app_version,
-                "storage": {
-                    "actual_vector_backend": "unavailable",
-                    "native_available": False,
-                    "embedding_configured": embedding_configured,
-                    "error": str(exc),
-                },
-            },
-        )
-    strict_seekdb = (
-        current_settings.vector_store_type == "seekdb"
-        and not current_settings.seekdb_allow_sqlite_fallback
-    )
-    healthy = not strict_seekdb or (native_available and embedding_configured)
-    payload = {
-        "status": "healthy" if healthy else "unhealthy",
-        "version": current_settings.app_version,
-        "storage": {
-            "actual_vector_backend": storage.get("vector_backend", stats.get("backend", "unknown")),
-            "native_available": native_available,
-            "embedding_configured": embedding_configured,
-        },
+        native_available = False
+        actual_vector_backend = "unavailable"
+        vector_error = str(exc)
+
+    require_native_seekdb = os.getenv("LECTRA_REQUIRE_NATIVE_SEEKDB", "false").lower() == "true"
+    vector_healthy = bool(native_available and embedding_configured and vector_error is None)
+
+    storage_payload: dict = {
+        "actual_vector_backend": actual_vector_backend,
+        "native_available": native_available,
+        "embedding_configured": embedding_configured,
     }
-    return JSONResponse(status_code=200 if healthy else 503, content=payload)
+    if vector_error is not None:
+        storage_payload["error"] = vector_error
+
+    degraded_features: list[str] = []
+    if not vector_healthy:
+        degraded_features.append("legacy_seekdb_vector_search")
+
+    vector_check: dict = {
+        "status": "healthy" if vector_healthy else "degraded",
+        "required": require_native_seekdb,
+        "actual_vector_backend": actual_vector_backend,
+        "native_available": native_available,
+        "embedding_configured": embedding_configured,
+        "affected_features": ["legacy_seekdb_vector_search"] if not vector_healthy else [],
+    }
+    if vector_error is not None:
+        vector_check["error"] = vector_error
+
+    critical_healthy = (
+        db_check["status"] == "healthy"
+        and storage_check["status"] == "healthy"
+        and (not require_native_seekdb or vector_healthy)
+    )
+
+    if not critical_healthy:
+        overall_status = "unhealthy"
+        status_code = 503
+    elif degraded_features:
+        overall_status = "degraded"
+        status_code = 200
+    else:
+        overall_status = "healthy"
+        status_code = 200
+
+    payload = {
+        "status": overall_status,
+        "version": current_settings.app_version,
+        "critical_dependencies_healthy": critical_healthy,
+        "degraded_features": degraded_features,
+        "dependencies": {
+            "database": db_check,
+            "file_storage": storage_check,
+            "vector_search": vector_check,
+        },
+        "storage": storage_payload,
+    }
+    return status_code, payload
+
+
+# Liveness probe (process is alive; never fails on optional/external services)
+@app.get("/health/live")
+async def liveness_check():
+    current_settings = get_settings()
+    return JSONResponse(
+        status_code=200,
+        content={
+            "status": "alive",
+            "version": current_settings.app_version,
+        },
+    )
+
+
+# Readiness probe (critical dependencies must be healthy; optional integrations reported accurately)
+@app.get("/health/ready")
+async def readiness_check():
+    status_code, payload = await _build_readiness_report()
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+# Primary health endpoint (consumed by Docker HEALTHCHECK, Cloud Run, and monitoring)
+@app.get("/health")
+async def health_check():
+    status_code, payload = await _build_readiness_report()
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 # 向量存储统计
