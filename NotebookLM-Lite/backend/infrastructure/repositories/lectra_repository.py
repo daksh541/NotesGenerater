@@ -87,9 +87,9 @@ class LectraRepository(SQLiteSaaSMixin, BaseLectraRepository):
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._init_schema()
+        self._init_saas_schema()
         self._seed_initial_data()
         self._seed_phase2_tables()
-        self._init_saas_schema()
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         cursor = self._conn.cursor()
@@ -1067,7 +1067,7 @@ Every entry consists of `(Term, Index, Command)`. The leader guarantees that onc
             subject_code="CS-244",
             professor="Dr. Aris Thorne",
             kit_type="comprehensive",
-            title="Raft Protocol Complete Mastery Kit",
+            title="Raft Consensus Protocol Complete Mastery Kit",
             subject_name="Distributed Systems & Cloud Computing",
             chapter="Chapter 4: Consensus in Fault-Tolerant Clusters",
             key_takeaways=[
@@ -1192,6 +1192,17 @@ Every entry consists of `(Term, Index, Command)`. The leader guarantees that onc
                     difficulty="easy",
                     review_status="mastered",
                     topic_tag="Quorum Math"
+                ),
+                FlashcardItem(
+                    id="fc_raft_5",
+                    question="When can a Raft leader commit an entry from an earlier term?",
+                    answer="After committing a current-term entry on a majority; that also commits preceding entries.",
+                    front="When can a Raft leader commit an entry from an earlier term?",
+                    back="After committing a current-term entry on a majority; that also commits preceding entries.",
+                    explanation="Directly counting replicas for an older-term entry is not sufficient to guarantee it cannot be overwritten.",
+                    difficulty="medium",
+                    review_status="new",
+                    topic_tag="Commit Safety"
                 )
             ],
             practice_questions=[

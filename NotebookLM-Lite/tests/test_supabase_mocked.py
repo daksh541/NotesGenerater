@@ -18,6 +18,7 @@ from backend.main import app
 from backend.domain.lectra import UserProfile, SectionId
 from backend.infrastructure.repositories import (
     BaseLectraRepository,
+    LectraRepository,
     PostgresLectraRepository,
     SQLiteLectraRepository,
     get_lectra_repository,
@@ -69,6 +70,16 @@ def test_repository_switching_sqlite_and_postgres(monkeypatch):
     repo = get_lectra_repository()
     assert isinstance(repo, SQLiteLectraRepository)
     assert isinstance(repo, BaseLectraRepository)
+
+
+def test_fresh_sqlite_repository_seeds_user_after_saas_schema_initialization(tmp_path):
+    repo = LectraRepository(db_path=tmp_path / "fresh.db")
+    try:
+        default_user = repo.get_user_by_id("usr_lectra_default")
+        assert default_user is not None
+        assert default_user.plan_tier == "free"
+    finally:
+        repo._conn.close()
 
 
 def test_postgres_repository_fails_in_prod_without_credentials(monkeypatch):

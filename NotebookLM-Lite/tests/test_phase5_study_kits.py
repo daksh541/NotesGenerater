@@ -100,7 +100,7 @@ def test_study_kit_crud_operations():
     """Test full CRUD: Create, Read, Update, and Delete with user ownership enforcement."""
     # 1. Create Kit from another Master Note
     create_payload = {
-        "lecture_id": "lec_59a00f24e3",
+        "lecture_id": "lec_attention_02",
         "kit_type": "quick_review",
         "num_mcqs": 5,
         "difficulty": "medium",
